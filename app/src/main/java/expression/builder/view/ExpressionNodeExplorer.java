@@ -161,9 +161,11 @@ public class ExpressionNodeExplorer extends JPanel{
 
         //Node Table List (Unused for now)
         ExpressionNodeTableView tableView = new ExpressionNodeTableView(nodes);
-        tabbedPane.add("Node Table", tableView);
+        //take out below comment if NodeTableList is needed
+        //tabbedPane.add("Node Table", tableView);
+
+        //finalizes tabbedPane
         tabbedPane.setMinimumSize(new Dimension(150, 100));
-        tabbedPane.setEnabledAt(2,false);
 
         tabbedPane.setSelectedIndex(0);
 
