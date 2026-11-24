@@ -83,6 +83,9 @@ public class ExpressionNodeExplorer extends JPanel{
     private AddVariablePanel.Result pendingEdit;
     private JSplitPane expressionPreviewAndScript;
 
+    private String cleanPreviewText = "";
+    private AddVariablePanel.Result cleanForm;
+
 
     public ExpressionNodeExplorer() {
         initUI();
@@ -318,33 +321,19 @@ public class ExpressionNodeExplorer extends JPanel{
 
             @Override
             public void editRequested(int row) {
-                ExpressionEntry e = expressionController.getExpression(row);
-                if (e.variableType().equals("Updatable Variable")) {
-                    wasEditingUpdatable = true;
-                    oldName = e.name();
-                } else {
-                    //clear values if edit is requested on non Updatable later
-                    wasEditingUpdatable = false;
-                    oldName = STRING_EMPTY;
-                }
-                //Always clear — a re-import flagged on a previous, abandoned edit must not leak here.
-                importChanged = false;
-                pendingEdit = new AddVariablePanel.Result(e.name(), e.comment(), e.variableType(), e.expression());
-                formPanel.setPrefill(pendingEdit);
-                if (!e.variableType().equals("Updatable Variable")){
-                    //Default value has no stored expression text, only its evaluated result (Object) — prefill
-                    //ExpressionPreview with that result so it can be re-evaluated and re-saved.
-                    textBox.setText(String.valueOf(e.defaultValue()));
-                } else {
-                    textBox.setExpressionNodeText(e.expressionNode());
+                loadRowForEditing(row);
+            }
+
+            @Override
+            public void rowSelected(int row) {
+                if (!hasUnsavedEdits()) {
+                    loadRowForEditing(row);
                 }
             }
 
             @Override
             public void getTextComment(int row) {
-                ExpressionEntry e = expressionController.getExpression(row);
-                commentTextArea.setText(e.comment());
-                expresssionTextArea.setText(e.expression());
+                showRowDetails(row);
             }
 
             @Override
@@ -403,6 +392,42 @@ public class ExpressionNodeExplorer extends JPanel{
             }
         });
 
+        markPanelClean();
+    }
+
+    private void loadRowForEditing(int row) {
+        ExpressionEntry e = expressionController.getExpression(row);
+        if (e.variableType().equals("Updatable Variable")) {
+            wasEditingUpdatable = true;
+            oldName = e.name();
+        } else {
+            wasEditingUpdatable = false;
+            oldName = STRING_EMPTY;
+        }
+        importChanged = false;
+        pendingEdit = new AddVariablePanel.Result(e.name(), e.comment(), e.variableType(), e.expression());
+        formPanel.setPrefill(pendingEdit);
+        if (e.variableType().equals("Updatable Variable")) {
+            textBox.setText(String.valueOf(e.defaultValue()));
+        } else {
+            textBox.setText(e.expression());
+        }
+        markPanelClean();
+    }
+
+    private void showRowDetails(int row) {
+        ExpressionEntry e = expressionController.getExpression(row);
+        commentTextArea.setText(e.comment());
+        expresssionTextArea.setText(e.expression());
+    }
+
+    private void markPanelClean() {
+        cleanPreviewText = textBox.getExpression();
+        cleanForm = formPanel.getResult();
+    }
+
+    private boolean hasUnsavedEdits() {
+        return !textBox.getExpression().equals(cleanPreviewText) || !formPanel.getResult().equals(cleanForm);
     }
     /**
      * The File menu (currently just Save) built for this panel.
@@ -484,10 +509,30 @@ public class ExpressionNodeExplorer extends JPanel{
         oldName = "";
         importChanged = false;
 
-        formPanel.reset();
-        textBox.setText(STRING_EMPTY);
         expressionController.putExpression(ev);
         refreshVariableView();
+
+        //Select the row just added/modified and keep it in the preview.
+        int savedRow = indexOfName(form.name());
+        if (savedRow >= 0) {
+            variableView.selectRow(savedRow);
+            showRowDetails(savedRow);
+            loadRowForEditing(savedRow);
+        } else {
+            formPanel.reset();
+            textBox.setText(STRING_EMPTY);
+            markPanelClean();
+        }
+    }
+
+    private int indexOfName(String name) {
+        List<ExpressionEntry> rows = expressionController.getExpressions();
+        for (int i = 0; i < rows.size(); i++) {
+            if (rows.get(i).name().equals(name)) {
+                return i;
+            }
+        }
+        return -1;
     }
 
     //Recomputes which rows reference a variable not defined by an earlier row, then repaints the table.
