@@ -145,14 +145,34 @@ public class ExpressionController {
      */
     public void putExpression(EditEvent ev) throws Exception {
         int index = db.findName(ev.getName());
-        ExpressionEntry entry = new ExpressionEntry(ev.getName(), ev.getExpressionString(), ev.getExpression(), ev.getVariableType(), ev.getDefaultValue(), ev.getComment());
-        Object value = entry.variableType().equals("Updatable Variable") ? entry.defaultValue() : evaluateSafely(entry.expressionNode());
-        registerInDataHub(ev.getName(), entry.expressionNode().resultType(), value);
+        ExpressionEntry entry = toEntry(ev);
         if (index != -1) {
             db.setExpression(index, entry);
         } else {
             db.addExpression(entry);
         }
+    }
+
+    /**
+     * Replaces the row with the event's contents, keeping its position. Used when an
+     * edited row is saved, including when its name changed
+     */
+    public void putExpression(EditEvent ev, int index) throws Exception {
+        ExpressionEntry entry = new ExpressionEntry(ev.getName(), ev.getExpressionString(), ev.getExpression(), ev.getVariableType(), ev.getDefaultValue(), ev.getComment());
+        Object value = valueOf(entry);
+        removeFromDataProvider(index);
+        registerInDataHub(entry.name(), entry.expressionNode().resultType(), value);
+        db.setExpression(index, entry);
+    }
+
+    private ExpressionEntry toEntry(EditEvent ev) throws Exception {
+        ExpressionEntry entry = new ExpressionEntry(ev.getName(), ev.getExpressionString(), ev.getExpression(), ev.getVariableType(), ev.getDefaultValue(), ev.getComment());
+        registerInDataHub(ev.getName(), entry.expressionNode().resultType(), valueOf(entry));
+        return entry;
+    }
+
+    private Object valueOf(ExpressionEntry entry) throws Exception {
+        return entry.variableType().equals("Updatable Variable") ? entry.defaultValue() : evaluateSafely(entry.expressionNode());
     }
 
     /**

@@ -19,7 +19,7 @@ public class ExpressionNodeTextBox extends JPanel {
 
     public ExpressionNodeTextBox() {
         setLayout(new BorderLayout());
-        setBorder(BorderFactory.createTitledBorder("Expression Preview"));
+        setBorder(BorderFactory.createTitledBorder("Expression Editor"));
 
         textArea = new JTextArea();
         textArea.setEditable(true);

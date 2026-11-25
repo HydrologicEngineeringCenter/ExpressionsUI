@@ -1,5 +1,7 @@
 package expression.builder.view;
 
+import expression.builder.model.VariableTypeLabels;
+
 import javax.swing.*;
 import javax.swing.border.EmptyBorder;
 import java.awt.*;
@@ -39,6 +41,12 @@ public final class AddVariablePanel extends JPanel {
         //TODO: Raise a text error if there are two Final Outputs
         typeModel.addElement("Final Output");
         typeComboBox.setModel(typeModel);
+        typeComboBox.setRenderer(new DefaultListCellRenderer() {
+            @Override
+            public Component getListCellRendererComponent(JList<?> list, Object value, int index, boolean isSelected, boolean cellHasFocus) {
+                return super.getListCellRendererComponent(list, VariableTypeLabels.display(value), index, isSelected, cellHasFocus);
+            }
+        });
         typeComboBox.setSelectedIndex(2);
 
         typeComboBox.addActionListener(new ActionListener() {
