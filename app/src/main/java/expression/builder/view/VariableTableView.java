@@ -124,9 +124,13 @@ public class VariableTableView extends JPanel {
                 table.getSelectionModel().setSelectionInterval(row, row);
 
                 if(e.getButton() == MouseEvent.BUTTON1 && listener!=null){
-                    listener.getTextComment(row);
-                    if (row >= 0) {
+                    if (row >= 0 && e.getClickCount() == 2) {
+                        listener.rowDoubleClicked(row);
+                    } else if (row >= 0 && e.getClickCount() == 1) {
                         listener.rowSelected(row);
+                    }
+                    if (row >= 0) {
+                        listener.getTextComment(row);
                     }
                 }
             }
@@ -155,6 +159,10 @@ public class VariableTableView extends JPanel {
         }
         table.getSelectionModel().setSelectionInterval(viewRow, viewRow);
         table.scrollRectToVisible(table.getCellRect(viewRow, 0, true));
+    }
+
+    public void clearSelection() {
+        table.clearSelection();
     }
 
     //Model-row indices whose expression references a variable not defined by an earlier row.

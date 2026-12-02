@@ -8,9 +8,13 @@ public interface VariableTableListener {
     void rowMoved(int fromRow, int toRow);
 
     /**
-     * A row was left-clicked (single or double). Inserting the row's variable into the expression is
-     * done from the right-click menu instead, via {@link #getExpressionText}.
+     * A row was single-clicked. A double-click also starts with this call, followed by {@link #rowDoubleClicked}.
      */
     default void rowSelected(int row) {
+    }
+
+    /** A row was double-clicked: insert its variable into the expression being edited. */
+    default void rowDoubleClicked(int row) {
+        getExpressionText(row);
     }
 }

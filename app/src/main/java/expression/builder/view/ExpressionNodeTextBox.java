@@ -37,7 +37,7 @@ public class ExpressionNodeTextBox extends JPanel {
             private void notifyUpdate() {
                 if (!isProgrammaticUpdate && textUpdateListener != null) {
                     String text = textArea.getText().trim();
-                    textUpdateListener.onTextUpdated(text);
+                    textUpdateListener.onTextUpdated(textArea.getText().trim());
                 }
             }
         });
@@ -71,7 +71,7 @@ public class ExpressionNodeTextBox extends JPanel {
         }
         insertTextAtCursor(syntax);
         if (textUpdateListener!=null){
-            textUpdateListener.onTextUpdated(syntax);
+            textUpdateListener.onTextUpdated(textArea.getText().trim());
         }
     }
 
@@ -79,7 +79,7 @@ public class ExpressionNodeTextBox extends JPanel {
         if (variable == null) return;
         insertTextAtCursor(syntaxFor(variable));
         if (textUpdateListener!=null){
-            textUpdateListener.onTextUpdated(syntaxFor(variable));
+            textUpdateListener.onTextUpdated(textArea.getText().trim());
         }
     }
 
@@ -88,7 +88,7 @@ public class ExpressionNodeTextBox extends JPanel {
         String text = "[" + e.name() + "]";
         insertTextAtCursor(text);
         if (textUpdateListener!=null){
-            textUpdateListener.onTextUpdated(text);
+            textUpdateListener.onTextUpdated(textArea.getText().trim());
         }
     }
 
@@ -123,6 +123,15 @@ public class ExpressionNodeTextBox extends JPanel {
         if (textUpdateListener != null) {
             textUpdateListener.onTextUpdated(textArea.getText());
         }
+    }
+
+    public int getCaretPosition() {
+        return textArea.getCaretPosition();
+    }
+
+    /** Moves the cursor, clamped to the current text. */
+    public void setCaretPosition(int position) {
+        textArea.setCaretPosition(Math.max(0, Math.min(position, textArea.getText().length())));
     }
 
     public void setBorder(String borderName){
