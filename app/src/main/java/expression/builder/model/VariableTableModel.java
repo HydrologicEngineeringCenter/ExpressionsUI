@@ -38,9 +38,11 @@ public class VariableTableModel extends AbstractTableModel {
         ExpressionEntry d = data.get(rowIndex);
         return switch(columnIndex) {
             case 0 -> rowIndex;
-            case 1 -> VariableTypeLabels.display(d.variableType());
+            case 1 -> rowIndex == VariableTypes.outputIndex(data)
+                    ? VariableTypeLabels.display(d.variableType()) + " (Output)"
+                    : VariableTypeLabels.display(d.variableType());
             case 2 -> d.name();
-            case 3 -> d.variableType().equals("Expression Holder") || d.variableType().equals("Final Output") ? "Click to View" : d.expression();
+            case 3 -> d.variableType().equals(VariableTypes.EXPRESSION_HOLDER) ? "Click to View" : d.expression();
             case 4 -> d.defaultValue();
             default -> null;
         };

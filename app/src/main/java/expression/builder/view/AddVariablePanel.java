@@ -41,9 +41,8 @@ public final class AddVariablePanel extends JPanel {
         //TODO: convert elements into Enums
         typeModel.addElement("Constant");
         typeModel.addElement(INPUT_TYPE);
+        //the last Expression Holder in the Variable Table is the output
         typeModel.addElement("Expression Holder");
-        //TODO: Raise a text error if there are two Final Outputs
-        typeModel.addElement("Final Output");
         typeComboBox.setModel(typeModel);
         typeComboBox.setRenderer(new DefaultListCellRenderer() {
             @Override

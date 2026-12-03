@@ -234,6 +234,9 @@ public class ExpressionNodeExplorer extends JPanel{
                 }
                 expressionController.removeExpression(row);
                 refreshVariableView();
+                if (listener != null) {
+                    listener.changesMade();
+                }
             }
 
             @Override
@@ -267,8 +270,20 @@ public class ExpressionNodeExplorer extends JPanel{
 
             @Override
             public void rowMoved(int fromRow, int toRow) {
+                String problem = expressionController.checkMove(fromRow, toRow);
+                if (problem != null) {
+                    JOptionPane.showMessageDialog(ExpressionNodeExplorer.this, problem, "Can't Move Variable", JOptionPane.WARNING_MESSAGE);
+                    return;
+                }
+                String name = expressionController.getExpression(fromRow).name();
                 expressionController.moveExpression(fromRow, toRow);
                 refreshVariableView();
+                int row = indexOfName(name);
+                variableView.selectRow(row);
+                showRowDetails(row);
+                if (listener != null) {
+                    listener.changesMade();
+                }
             }
         });
         updateEditorEnabled();

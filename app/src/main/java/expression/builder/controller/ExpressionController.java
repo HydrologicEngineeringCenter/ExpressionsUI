@@ -10,6 +10,7 @@ import java.util.*;
 
 import expression.builder.model.VariableDataBase;
 import expression.builder.model.ExpressionEntry;
+import expression.builder.model.VariableTypes;
 import expression.builder.view.EditEvent;
 import usace.hec.expressions.*;
 import expression.builder.util.DataHub;
@@ -85,13 +86,72 @@ public class ExpressionController {
             if (entry.variableType().equals("Updatable Variable")) {
                 continue;
             }
+            //"Final Output" is no longer a type: the last Expression Holder is the output
+            String type = VariableTypes.isExpressionHolder(entry.variableType()) ? VariableTypes.EXPRESSION_HOLDER : entry.variableType();
+            ExpressionNode node = entry.expressionNode();
             try {
-                ExpressionNode node = parseExpression(entry.expression(), getExpressionTypeByName(i));
                 //node is the same, but now DataHub provided to all variable nodes within the expression.
-                db.setExpression(i, new ExpressionEntry(entry.name(), entry.expression(), node, entry.variableType(), entry.defaultValue(), entry.comment()));
+                node = parseExpression(entry.expression(), getExpressionTypeByName(i));
             } catch (Exception ignored) {
                 //leave the stored node unwired; revalidateRows() will flag this row as invalid
             }
+            db.setExpression(i, new ExpressionEntry(entry.name(), entry.expression(), node, type, entry.defaultValue(), entry.comment()));
+        }
+    }
+
+    /**
+     * @return the index of the row whose value is the result: the last Expression Holder, or -1 if there is none
+     */
+    public int outputIndex() {
+        return VariableTypes.outputIndex(db.getExpressions());
+    }
+
+    /**
+     * Checks a move before {@link #moveExpression} makes it. A row can't move above a variable it
+     * references, and can't move below a row that references it.
+     *
+     * @return {@code null} if the move is allowed, otherwise why it isn't
+     */
+    public String checkMove(int from, int to) {
+        List<ExpressionEntry> entries = db.getExpressions();
+        int dest = to > from ? to - 1 : to;
+        if (from < 0 || from >= entries.size() || dest < 0 || dest >= entries.size() || dest == from) {
+            return null;
+        }
+        ExpressionEntry moved = entries.get(from);
+        Map<String, ExpressionType> names = getExpressionTypeByName();
+        if (dest < from) {
+            for (int i = dest; i < from; i++) {
+                ExpressionEntry passed = entries.get(i);
+                if (references(moved, passed.name(), names)) {
+                    return "\"" + moved.name() + "\" uses \"" + passed.name() + "\", so it can't move above it.";
+                }
+            }
+        } else {
+            for (int i = from + 1; i <= dest; i++) {
+                ExpressionEntry passed = entries.get(i);
+                if (references(passed, moved.name(), names)) {
+                    return "\"" + passed.name() + "\" uses \"" + moved.name() + "\", so \"" + moved.name() + "\" can't move below it.";
+                }
+            }
+        }
+        return null;
+    }
+
+    //True if the entry's expression parses with every variable defined, but not without `name`.
+    private static boolean references(ExpressionEntry entry, String name, Map<String, ExpressionType> names) {
+        if (entry.variableType().equals("Updatable Variable") || !names.containsKey(name)) {
+            return false;
+        }
+        try {
+            if (!ExpressionParser.parse(entry.expression(), names).isSuccess()) {
+                return false;
+            }
+            Map<String, ExpressionType> without = new HashMap<>(names);
+            without.remove(name);
+            return !ExpressionParser.parse(entry.expression(), without).isSuccess();
+        } catch (Exception e) {
+            return false;
         }
     }
 
