@@ -274,14 +274,6 @@ public class ExpressionNodeExplorer extends JPanel{
             }
 
             @Override
-            public void editRequested(int row) {
-                //while adding, the table feeds the Add Variable dialog and the editor on the right is on hold
-                if (addEditor == null) {
-                    loadRowForEditing(row);
-                }
-            }
-
-            @Override
             public void rowSelected(int row) {
                 clickLoaded = addEditor == null && !editor.hasUnsavedEdits();
                 if (clickLoaded) {

@@ -49,10 +49,8 @@ public class VariableTableView extends JPanel {
         table.getColumnModel().getColumn(4).setPreferredWidth(120);
 
         JMenuItem removeItem = new JMenuItem("Remove row");
-        JMenuItem editItem = new JMenuItem("Edit row");
         JMenuItem insertItem = new JMenuItem("Insert into expression");
         popup.add(removeItem);
-        popup.add(editItem);
         popup.add(insertItem);
 
         //first click and hold allows for row dragging
@@ -88,18 +86,6 @@ public class VariableTableView extends JPanel {
 
                 if (listener!=null){
                     listener.rowDeleted(row);
-                }
-            }
-        });
-
-        //helps to edit a row from table
-        editItem.addActionListener(new ActionListener() {
-            @Override
-            public void actionPerformed(ActionEvent e) {
-                int row = table.getSelectedRow();
-
-                if (listener!=null){
-                    listener.editRequested(row);
                 }
             }
         });
