@@ -47,12 +47,11 @@ public class VariableTableView extends JPanel {
         table.getColumnModel().getColumn(2).setPreferredWidth(120);
         table.getColumnModel().getColumn(3).setPreferredWidth(100);
         table.getColumnModel().getColumn(4).setPreferredWidth(120);
-        table.getColumnModel().getColumn(5).setPreferredWidth(100);
 
         JMenuItem removeItem = new JMenuItem("Remove row");
-        JMenuItem editItem = new JMenuItem("Edit row");
+        JMenuItem insertItem = new JMenuItem("Insert into expression");
         popup.add(removeItem);
-        popup.add(editItem);
+        popup.add(insertItem);
 
         //first click and hold allows for row dragging
         table.addMouseMotionListener(new MouseAdapter() {
@@ -91,14 +90,14 @@ public class VariableTableView extends JPanel {
             }
         });
 
-        //helps to edit a row from table
-        editItem.addActionListener(new ActionListener() {
+        //inserts a reference to the row's variable at the cursor in the Expression Preview
+        insertItem.addActionListener(new ActionListener() {
             @Override
             public void actionPerformed(ActionEvent e) {
                 int row = table.getSelectedRow();
 
                 if (listener!=null){
-                    listener.editRequested(row);
+                    listener.getExpressionText(row);
                 }
             }
         });
@@ -111,9 +110,13 @@ public class VariableTableView extends JPanel {
                 table.getSelectionModel().setSelectionInterval(row, row);
 
                 if(e.getButton() == MouseEvent.BUTTON1 && listener!=null){
-                    listener.getTextComment(row);
-                    if (e.getClickCount() == 2) {
-                        listener.getExpressionText(row);
+                    if (row >= 0 && e.getClickCount() == 2) {
+                        listener.rowDoubleClicked(row);
+                    } else if (row >= 0 && e.getClickCount() == 1) {
+                        listener.rowSelected(row);
+                    }
+                    if (row >= 0) {
+                        listener.getTextComment(row);
                     }
                 }
             }
@@ -129,6 +132,23 @@ public class VariableTableView extends JPanel {
     }
     public void refresh(){
         model.fireTableDataChanged();
+    }
+
+    /** Selects the row at the given model index and scrolls it into view (no-op if it's filtered out). */
+    public void selectRow(int modelRow) {
+        if (modelRow < 0 || modelRow >= model.getRowCount()) {
+            return;
+        }
+        int viewRow = table.convertRowIndexToView(modelRow);
+        if (viewRow < 0) {
+            return;
+        }
+        table.getSelectionModel().setSelectionInterval(viewRow, viewRow);
+        table.scrollRectToVisible(table.getCellRect(viewRow, 0, true));
+    }
+
+    public void clearSelection() {
+        table.clearSelection();
     }
 
     //Model-row indices whose expression references a variable not defined by an earlier row.
