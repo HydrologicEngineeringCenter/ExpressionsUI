@@ -27,7 +27,8 @@ public class VariableTableView extends JPanel {
     private VariableTableListener listener;
     private boolean dataSet = false;
     private Set<Integer> invalidRows = Set.of();
-    private int popupRow;
+    private int popupRow = -1;
+    private boolean restoringSelection;
 
     public VariableTableView(){
         setLayout(new BorderLayout());
@@ -77,9 +78,11 @@ public class VariableTableView extends JPanel {
                 listener.getExpressionText(popupRow);
             }
         });
+        moveUpItem.addActionListener(e -> movePopupRow(-1));
+        moveDownItem.addActionListener(e -> movePopupRow(1));
 
         table.getSelectionModel().addListSelectionListener(e -> {
-            if (!e.getValueIsAdjusting()) {
+            if (!e.getValueIsAdjusting() && !restoringSelection) {
                 notifySelection();
             }
         });
@@ -101,18 +104,11 @@ public class VariableTableView extends JPanel {
                 int row = modelRowAt(e);
                 if (SwingUtilities.isRightMouseButton(e) && row >= 0) {
                     popupRow = row;
+                    moveUpItem.setEnabled(canMovePopupRow(-1));
+                    moveDownItem.setEnabled(canMovePopupRow(1));
                     popup.show(table, e.getX(), e.getY());
                 } else if (SwingUtilities.isLeftMouseButton(e) && row < 0) {
                     clearSelection();
-                }
-
-                if(e.getButton() == MouseEvent.BUTTON3){
-                    //rows can only be reordered while the table shows them in their real order
-                    boolean reorderable = row >= 0 && !orderChanged();
-                    moveUpItem.setEnabled(reorderable && row > 0);
-                    moveDownItem.setEnabled(reorderable && row < table.getRowCount() - 1);
-                    popup.show(table, e.getX(),e.getY());
-                    table.getSelectionModel().setSelectionInterval(row, row);
                 }
             }
 
@@ -131,6 +127,21 @@ public class VariableTableView extends JPanel {
     private int modelRowAt(MouseEvent e) {
         int viewRow = table.rowAtPoint(e.getPoint());
         return viewRow < 0 ? -1 : table.convertRowIndexToModel(viewRow);
+    }
+
+    private boolean canMovePopupRow(int direction) {
+        int destination = popupRow + direction;
+        int rowCount = model.getRowCount();
+        return !orderChanged() && popupRow >= 0 && popupRow < rowCount
+                && destination >= 0 && destination < rowCount;
+    }
+
+    private void movePopupRow(int direction) {
+        if (listener != null && canMovePopupRow(direction)) {
+            // A downward move inserts after the next row in the pre-move list.
+            int insertionRow = direction < 0 ? popupRow - 1 : popupRow + 2;
+            listener.rowMoved(popupRow, insertionRow);
+        }
     }
 
     public int getSelectedRow() {
@@ -153,6 +164,19 @@ public class VariableTableView extends JPanel {
     }
     public void refresh(){
         model.fireTableDataChanged();
+    }
+
+    void refreshKeepingSelection(int modelRow) {
+        // The table refresh clears selection before the row's new view index is available.
+        restoringSelection = true;
+        try {
+            refresh();
+            revealRow(modelRow);
+            selectRow(modelRow);
+        } finally {
+            restoringSelection = false;
+        }
+        notifySelection();
     }
 
     /** Selects the row at the given model index and scrolls it into view (no-op if it's filtered out). */

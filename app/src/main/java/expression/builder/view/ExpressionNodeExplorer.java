@@ -228,12 +228,13 @@ public class ExpressionNodeExplorer extends JPanel{
 
             @Override
             public void rowDeleted(int row) {
+                String selectedName = selectedRowName();
                 ExpressionEntry removed = expressionController.getExpression(row);
                 if (listener != null && removed.variableType().equals("Updatable Variable")) {
                     listener.releaseUpdatable(removed.name());
                 }
                 expressionController.removeExpression(row);
-                refreshVariableView();
+                refreshVariableView(selectedName);
                 if (listener != null) {
                     listener.changesMade();
                 }
@@ -270,23 +271,32 @@ public class ExpressionNodeExplorer extends JPanel{
 
             @Override
             public void rowMoved(int fromRow, int toRow) {
+                if (toRow == fromRow || toRow == fromRow + 1 || !confirmLeavingRow()) {
+                    return;
+                }
                 String problem = expressionController.checkMove(fromRow, toRow);
                 if (problem != null) {
                     JOptionPane.showMessageDialog(ExpressionNodeExplorer.this, problem, "Can't Move Variable", JOptionPane.WARNING_MESSAGE);
                     return;
                 }
-                String name = expressionController.getExpression(fromRow).name();
+                String selectedName = selectedRowName();
                 expressionController.moveExpression(fromRow, toRow);
-                refreshVariableView();
-                int row = indexOfName(name);
-                variableView.selectRow(row);
-                showRowDetails(row);
+                refreshVariableView(selectedName);
+                if (loadedName != null && (editor.hasUnsavedEdits() || editor.hasFreshImport())) {
+                    // A successful Save cleans the form. Any remaining edits were discarded.
+                    loadRowForEditing(indexOfName(loadedName));
+                }
                 if (listener != null) {
                     listener.changesMade();
                 }
             }
         });
         updateEditorEnabled();
+    }
+
+    private String selectedRowName() {
+        int row = variableView.getSelectedRow();
+        return row < 0 ? null : expressionController.getExpression(row).name();
     }
 
     private void syncEditorSelection(int row) {
@@ -616,8 +626,16 @@ public class ExpressionNodeExplorer extends JPanel{
 
     //Recomputes which rows reference a variable not defined by an earlier row, then repaints the table.
     private void refreshVariableView() {
+        refreshVariableView(null);
+    }
+
+    private void refreshVariableView(String selectedName) {
         variableView.setInvalidRows(expressionController.revalidateRows());
-        variableView.refresh();
+        if (selectedName == null) {
+            variableView.refresh();
+        } else {
+            variableView.refreshKeepingSelection(indexOfName(selectedName));
+        }
     }
 
     private JTextArea createGenericText(String name) {
