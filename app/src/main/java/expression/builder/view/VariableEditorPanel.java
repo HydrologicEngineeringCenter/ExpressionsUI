@@ -84,11 +84,7 @@ public class VariableEditorPanel extends JPanel {
 
             @Override
             public void discardImport() {
-                freshImport = false;
-                ExplorerListener listener = host.get();
-                if (listener != null) {
-                    listener.discardImport();
-                }
+                discardUnsavedImport();
             }
 
             @Override
@@ -181,6 +177,10 @@ public class VariableEditorPanel extends JPanel {
         if (freshImport && listener != null) {
             listener.discardImport();
         }
+        freshImport = false;
+    }
+
+    void markImportSaved() {
         freshImport = false;
     }
 

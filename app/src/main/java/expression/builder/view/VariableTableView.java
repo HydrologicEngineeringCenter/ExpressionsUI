@@ -10,8 +10,6 @@ import java.awt.*;
 import java.awt.datatransfer.DataFlavor;
 import java.awt.datatransfer.Transferable;
 import java.awt.datatransfer.UnsupportedFlavorException;
-import java.awt.event.ActionEvent;
-import java.awt.event.ActionListener;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 import java.io.IOException;
@@ -24,19 +22,31 @@ public class VariableTableView extends JPanel {
     private JTable table;
     private final VariableTableModel model;
     private TableRowSorter<VariableTableModel> sorter;
+    private TableSearchBar searchBar;
     private JPopupMenu popup;
     private VariableTableListener listener;
     private boolean dataSet = false;
     private Set<Integer> invalidRows = Set.of();
+    private int popupRow;
 
     public VariableTableView(){
         setLayout(new BorderLayout());
         setBorder(BorderFactory.createTitledBorder("Variable Table"));
         setMinimumSize(new Dimension(400, 200));
         model = new VariableTableModel();
-        table = new JTable(model);
+        table = new JTable(model) {
+            @Override
+            protected void processMouseEvent(MouseEvent e) {
+                if (listener != null && e.getID() == MouseEvent.MOUSE_PRESSED
+                        && SwingUtilities.isLeftMouseButton(e) && e.getClickCount() == 1) {
+                    listener.rowClickStarted();
+                }
+                super.processMouseEvent(e);
+            }
+        };
         popup = new JPopupMenu();
 
+        table.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
         table.setDragEnabled(true);
         table.setDropMode(DropMode.INSERT_ROWS);
         table.setTransferHandler(new RowReorderHandler());
@@ -52,6 +62,22 @@ public class VariableTableView extends JPanel {
         JMenuItem insertItem = new JMenuItem("Insert into expression");
         popup.add(removeItem);
         popup.add(insertItem);
+        removeItem.addActionListener(e -> {
+            if (listener != null) {
+                listener.rowDeleted(popupRow);
+            }
+        });
+        insertItem.addActionListener(e -> {
+            if (listener != null) {
+                listener.getExpressionText(popupRow);
+            }
+        });
+
+        table.getSelectionModel().addListSelectionListener(e -> {
+            if (!e.getValueIsAdjusting()) {
+                notifySelection();
+            }
+        });
 
         //first click and hold allows for row dragging
         table.addMouseMotionListener(new MouseAdapter() {
@@ -63,68 +89,49 @@ public class VariableTableView extends JPanel {
             }
         });
 
-        //popup appears when right clicking
+        // Context actions target the clicked row without changing the expression being edited.
         table.addMouseListener(new MouseAdapter() {
             @Override
             public void mousePressed(MouseEvent e) {
-                int row = table.rowAtPoint(e.getPoint());
-
-                if(e.getButton() == MouseEvent.BUTTON3){
-                    popup.show(table, e.getX(),e.getY());
-                    table.getSelectionModel().setSelectionInterval(row, row);
+                int row = modelRowAt(e);
+                if (SwingUtilities.isRightMouseButton(e) && row >= 0) {
+                    popupRow = row;
+                    popup.show(table, e.getX(), e.getY());
+                } else if (SwingUtilities.isLeftMouseButton(e) && row < 0) {
+                    clearSelection();
                 }
-
-                if (listener != null) listener.getTextComment(row);
             }
-        });
 
-        //removes row from table
-        removeItem.addActionListener(new ActionListener() {
             @Override
-            public void actionPerformed(ActionEvent e) {
-                int row = table.getSelectedRow();
-
-                if (listener!=null){
-                    listener.rowDeleted(row);
+            public void mouseClicked(MouseEvent e) {
+                int row = modelRowAt(e);
+                if (SwingUtilities.isLeftMouseButton(e) && e.getClickCount() == 2 && row >= 0 && listener != null) {
+                    listener.rowDoubleClicked(row);
                 }
             }
         });
-
-        //inserts a reference to the row's variable at the cursor in the Expression Preview
-        insertItem.addActionListener(new ActionListener() {
-            @Override
-            public void actionPerformed(ActionEvent e) {
-                int row = table.getSelectedRow();
-
-                if (listener!=null){
-                    listener.getExpressionText(row);
-                }
-            }
-        });
-
-        table.addMouseListener(new MouseAdapter() {
-            @Override
-            public void mousePressed(MouseEvent e) {
-                int row = table.rowAtPoint(e.getPoint());
-
-                table.getSelectionModel().setSelectionInterval(row, row);
-
-                if(e.getButton() == MouseEvent.BUTTON1 && listener!=null){
-                    if (row >= 0 && e.getClickCount() == 2) {
-                        listener.rowDoubleClicked(row);
-                    } else if (row >= 0 && e.getClickCount() == 1) {
-                        listener.rowSelected(row);
-                    }
-                    if (row >= 0) {
-                        listener.getTextComment(row);
-                    }
-                }
-            }
-        });
-
-
 
         add(new JScrollPane(table), BorderLayout.CENTER);
+    }
+
+    private int modelRowAt(MouseEvent e) {
+        int viewRow = table.rowAtPoint(e.getPoint());
+        return viewRow < 0 ? -1 : table.convertRowIndexToModel(viewRow);
+    }
+
+    public int getSelectedRow() {
+        int viewRow = table.getSelectedRow();
+        return viewRow < 0 ? -1 : table.convertRowIndexToModel(viewRow);
+    }
+
+    private void notifySelection() {
+        if (listener != null) {
+            listener.rowSelected(getSelectedRow());
+            int row = getSelectedRow();
+            if (row >= 0) {
+                listener.getTextComment(row);
+            }
+        }
     }
 
     public void setVariableTableListener(VariableTableListener listener){
@@ -151,6 +158,12 @@ public class VariableTableView extends JPanel {
         table.clearSelection();
     }
 
+    void revealRow(int modelRow) {
+        if (modelRow >= 0 && table.convertRowIndexToView(modelRow) < 0) {
+            searchBar.clearFilter();
+        }
+    }
+
     //Model-row indices whose expression references a variable not defined by an earlier row.
     public void setInvalidRows(Set<Integer> invalidRows) {
         this.invalidRows = invalidRows;
@@ -169,7 +182,8 @@ public class VariableTableView extends JPanel {
         if (!dataSet) {
             sorter = new TableRowSorter<>(model);
             table.setRowSorter(sorter);
-            add(new TableSearchBar("ExpressionNode Explorer", "Filter by name, operator, or category...", sorter), BorderLayout.NORTH);
+            searchBar = new TableSearchBar("ExpressionNode Explorer", "Filter by name, operator, or category...", sorter);
+            add(searchBar, BorderLayout.NORTH);
         }
     }
 

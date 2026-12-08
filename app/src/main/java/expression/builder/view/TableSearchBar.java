@@ -15,12 +15,12 @@ import java.awt.event.FocusEvent;
  * placeholder text while empty and unfocused.
  */
 public class TableSearchBar extends JPanel {
+    private final JTextField searchField = new JTextField(20);
 
     public TableSearchBar(String labelText, String promptText, TableRowSorter<? extends TableModel> sorter) {
         setLayout(new BorderLayout(10, 5));
         setBorder(BorderFactory.createEmptyBorder(8, 8, 4, 8));
 
-        JTextField searchField = new JTextField(20);
         setupPrompt(searchField, promptText);
 
         searchField.getDocument().addDocumentListener(new DocumentListener() {
@@ -53,6 +53,10 @@ public class TableSearchBar extends JPanel {
 
         add(new JLabel(labelText), BorderLayout.WEST);
         add(searchField, BorderLayout.CENTER);
+    }
+
+    void clearFilter() {
+        searchField.setText("");
     }
 
     private void setupPrompt(JTextField field, String prompt) {

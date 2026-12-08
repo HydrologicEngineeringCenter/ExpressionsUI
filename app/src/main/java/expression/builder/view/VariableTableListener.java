@@ -6,8 +6,12 @@ public interface VariableTableListener {
     void getTextComment(int row);
     void rowMoved(int fromRow, int toRow);
 
+    /** A first left-button press, before the table changes selection. */
+    default void rowClickStarted() {
+    }
+
     /**
-     * A row was single-clicked. A double-click also starts with this call, followed by {@link #rowDoubleClicked}.
+     * The selected model row changed, or selection was cleared ({@code -1}).
      */
     default void rowSelected(int row) {
     }

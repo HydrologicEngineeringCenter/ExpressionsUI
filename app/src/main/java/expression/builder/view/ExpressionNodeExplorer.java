@@ -34,7 +34,7 @@ public class ExpressionNodeExplorer extends JPanel{
     private VariableEditorPanel addEditor;
     private JDialog addDialog;
     private final JPanel rightPanel = new JPanel(new BorderLayout());
-    private final java.util.List<Component> temporarilyDisabled = new java.util.ArrayList<>();
+    private final java.util.List<Component> disabledEditorControls = new java.util.ArrayList<>();
     private boolean infixSyntax = true;
 
     //NOT IMPLEMENTED IN LIBRARY, software that uses this library must implement an Explorer listener
@@ -77,9 +77,6 @@ public class ExpressionNodeExplorer extends JPanel{
     };
 
     private String loadedName;
-    //A double-click starts with a single click, which loads the row when the panel is clean. These let
-    //the double-click put back what was loaded before (nameBeforeClick, or a blank panel) and insert instead.
-    private boolean clickLoaded = false;
     private String nameBeforeClick;
     private int caretBeforeClick;
 
@@ -160,7 +157,6 @@ public class ExpressionNodeExplorer extends JPanel{
         addButton.setToolTipText("Add a new variable to the Variable Table");
         saveButton = new JButton("Save");
         saveButton.setToolTipText("Save changes to the selected variable");
-        saveButton.setEnabled(false);
         JCheckBox syntaxType = new JCheckBox("Prefix Syntax?");
 
         JPanel buttonPanel = new JPanel(new FlowLayout());
@@ -210,10 +206,8 @@ public class ExpressionNodeExplorer extends JPanel{
         addButton.addActionListener(e -> showAddDialog());
 
         saveButton.addActionListener(e -> {
-            try {
-                saveRow();
-            } catch (Exception ex) {
-                editor.showProblem("Save failed: " + VariableEditorPanel.describe(ex));
+            if (saveRow()) {
+                finishRowChange(loadedName, false);
             }
         });
 
@@ -229,38 +223,7 @@ public class ExpressionNodeExplorer extends JPanel{
         variableView.setVariableTableListener(new VariableTableListener() {
             @Override
             public void getExpressionText(int row) {
-                //textBox.setNodeText(e.getExpressionNode());
-                ExpressionEntry e = expressionController.getExpressions().get(row);
-//                ExpressionOperator op = e.getExpressionNode().Operator();
-//                ExpressionType t = e.getExpressionNode().resultType();
-//                DisplayNode dn = new DisplayNode() {
-//                    @Override
-//                    public String displayName(boolean infix) {
-//                        return infix ? op.getInfixName() : op.getPrefixName();
-//                    }
-//                    @Override
-//                    public String category() {
-//                        return op.getCategory();
-//                    }
-//                    @Override
-//                    public String defaultSyntax(boolean infix) {
-//                        return infix ? op.getInfixSyntax() : op.getPrefixSyntax();
-//                    }
-//                    @Override
-//                    public List<ExpressionType> getExpressionResultTypes() {
-//                        List<ExpressionType> result = new ArrayList<>();
-//                        result.add(t);
-//                        return result;
-//                    }
-//                    @Override
-//                    public ExpressionOperator getOperator() {
-//                        return op;
-//                    }
-//                };
-                //right-click "Insert into expression": nothing to undo, a right-click doesn't load the row
-                clickLoaded = false;
                 insertIntoExpression(row);
-                //nameField.setText(e.getName());
             }
 
             @Override
@@ -275,16 +238,25 @@ public class ExpressionNodeExplorer extends JPanel{
 
             @Override
             public void rowSelected(int row) {
-                clickLoaded = addEditor == null && !editor.hasUnsavedEdits();
-                if (clickLoaded) {
-                    nameBeforeClick = loadedName;
-                    caretBeforeClick = editor.getCaretPosition();
-                    loadRowForEditing(row);
-                }
+                syncEditorSelection(row);
+            }
+
+            @Override
+            public void rowClickStarted() {
+                nameBeforeClick = loadedName;
+                caretBeforeClick = editor.getCaretPosition();
             }
 
             @Override
             public void rowDoubleClicked(int row) {
+                if (addEditor == null) {
+                    int previousRow = nameBeforeClick == null ? -1 : indexOfName(nameBeforeClick);
+                    if (previousRow < 0 || previousRow == row || variableView.getSelectedRow() != row) {
+                        return;
+                    }
+                    variableView.selectRow(previousRow);
+                    editor.setCaretPosition(caretBeforeClick);
+                }
                 insertIntoExpression(row);
             }
 
@@ -299,30 +271,58 @@ public class ExpressionNodeExplorer extends JPanel{
                 refreshVariableView();
             }
         });
+        updateEditorEnabled();
+    }
+
+    private void syncEditorSelection(int row) {
+        if (addEditor != null) {
+            return;
+        }
+        if (row < 0) {
+            clearPanel();
+        } else if (!expressionController.getExpression(row).name().equals(loadedName)) {
+            if (!confirmLeavingRow()) {
+                variableView.selectRow(indexOfName(loadedName));
+                return;
+            }
+            // Saving refreshes the table and reselects the saved row.
+            if (variableView.getSelectedRow() != row) {
+                variableView.selectRow(row);
+                return;
+            }
+            loadRowForEditing(row);
+        }
+    }
+
+    private boolean confirmLeavingRow() {
+        if (loadedName == null || (!editor.hasUnsavedEdits() && !editor.hasFreshImport())) {
+            return true;
+        }
+        String[] options = {"Save", "Discard", "Cancel"};
+        int choice = JOptionPane.showOptionDialog(this,
+                "Save changes to \"" + loadedName + "\" before leaving this row?",
+                "Unsaved Variable Changes", JOptionPane.YES_NO_CANCEL_OPTION,
+                JOptionPane.QUESTION_MESSAGE, null, options, options[0]);
+        if (choice == JOptionPane.YES_OPTION && saveRow()) {
+            finishRowChange(loadedName, false);
+            return true;
+        }
+        return choice == JOptionPane.NO_OPTION;
     }
 
     private void loadRowForEditing(int row) {
-        editor.load(expressionController.getExpression(row));
-        loadedName = expressionController.getExpression(row).name();
-        updateSaveEnabled();
+        ExpressionEntry entry = expressionController.getExpression(row);
+        editor.discardUnsavedImport();
+        editor.load(entry);
+        loadedName = entry.name();
+        updateEditorEnabled();
     }
 
-    //Double-click: undo the load done by the first click, then insert [name] at the cursor of the
-    //Add Variable dialog if it is open, otherwise of the editor on the right.
     private void insertIntoExpression(int row) {
-        ExpressionEntry clicked = expressionController.getExpression(row);
-        if (clickLoaded) {
-            clickLoaded = false;
-            int previous = nameBeforeClick == null ? -1 : indexOfName(nameBeforeClick);
-            if (previous >= 0) {
-                loadRowForEditing(previous);
-                variableView.selectRow(previous);
-            } else {
-                clearPanel();
-            }
-            editor.setCaretPosition(caretBeforeClick);
+        VariableEditorPanel target = activeEditor();
+        if (target.isEnabled()) {
+            target.insertVariable(expressionController.getExpression(row));
         }
-        activeEditor().insertVariable(clicked);
     }
 
     //Where the Variable Table and Operations tree insert: the Add Variable dialog while it is open.
@@ -331,15 +331,21 @@ public class ExpressionNodeExplorer extends JPanel{
     }
 
     private void clearPanel() {
+        editor.discardUnsavedImport();
         editor.clear();
         commentTextArea.setText(STRING_EMPTY);
         expresssionTextArea.setText(STRING_EMPTY);
         loadedName = null;
-        updateSaveEnabled();
+        updateEditorEnabled();
     }
 
-    private void updateSaveEnabled() {
-        saveButton.setEnabled(loadedName != null && addEditor == null);
+    private void updateEditorEnabled() {
+        if (loadedName != null && addEditor == null) {
+            disabledEditorControls.forEach(component -> component.setEnabled(true));
+            disabledEditorControls.clear();
+        } else if (rightPanel.isEnabled()) {
+            disableEditorControls(rightPanel);
+        }
     }
 
     private void showRowDetails(int row) {
@@ -393,29 +399,17 @@ public class ExpressionNodeExplorer extends JPanel{
             addDialog.toFront();
             return;
         }
-        //An Input definition chosen on the right but not saved is held by the host, and Define... in the
-        //dialog would replace it, so put the right-hand panel back to what is saved first.
-        if (editor.hasFreshImport()) {
-            int choice = JOptionPane.showConfirmDialog(this,
-                    "The Input Variable definition in the Variable panel hasn't been saved. Discard it and add a new variable?",
-                    "Add Variable", JOptionPane.OK_CANCEL_OPTION, JOptionPane.WARNING_MESSAGE);
-            if (choice != JOptionPane.OK_OPTION) {
-                return;
-            }
-            editor.discardUnsavedImport();
-            int loaded = loadedName == null ? -1 : indexOfName(loadedName);
-            if (loaded >= 0) {
-                loadRowForEditing(loaded);
-            } else {
-                clearPanel();
-            }
+        if (!confirmLeavingRow()) {
+            return;
+        }
+        if (loadedName != null && (editor.hasUnsavedEdits() || editor.hasFreshImport())) {
+            loadRowForEditing(indexOfName(loadedName));
         }
 
         addEditor = new VariableEditorPanel(expressionController, () -> listener);
         addEditor.setTitle("Add Variable");
         addEditor.setInfixSyntax(infixSyntax);
-        disableForAdd(rightPanel);
-        updateSaveEnabled();
+        updateEditorEnabled();
 
         Window owner = SwingUtilities.getWindowAncestor(this);
         JDialog dialog = new JDialog(owner, "Add Variable", Dialog.ModalityType.MODELESS);
@@ -468,14 +462,14 @@ public class ExpressionNodeExplorer extends JPanel{
         addEditor.focusName();
     }
 
-    private void disableForAdd(Component component) {
+    private void disableEditorControls(Component component) {
         if (component.isEnabled()) {
-            temporarilyDisabled.add(component);
+            disabledEditorControls.add(component);
             component.setEnabled(false);
         }
         if (component instanceof Container container) {
             for (Component child : container.getComponents()) {
-                disableForAdd(child);
+                disableEditorControls(child);
             }
         }
     }
@@ -491,9 +485,10 @@ public class ExpressionNodeExplorer extends JPanel{
         addDialog = null;
         addEditor = null;
         dialog.dispose();
-        temporarilyDisabled.forEach(component -> component.setEnabled(true));
-        temporarilyDisabled.clear();
-        updateSaveEnabled();
+        if (discard) {
+            syncEditorSelection(variableView.getSelectedRow());
+        }
+        updateEditorEnabled();
     }
 
     //Adds the variable described by the given panel as a new row. Returns its name, or null (after saying
@@ -524,21 +519,30 @@ public class ExpressionNodeExplorer extends JPanel{
     }
 
     //"Save": writes the panel back to the row that is loaded, renaming it in place if the name changed.
-    private void saveRow() throws Exception {
+    private boolean saveRow() {
+        try {
+            return applyRowEdits();
+        } catch (Exception ex) {
+            editor.showProblem("Save failed: " + VariableEditorPanel.describe(ex));
+            return false;
+        }
+    }
+
+    private boolean applyRowEdits() throws Exception {
         int row = loadedName == null ? -1 : indexOfName(loadedName);
         if (row < 0) {
             editor.showProblem("Select a row to save, or use Add... for a new variable.");
-            return;
+            return false;
         }
         AddVariablePanel.Result form = editor.getForm();
         int clash = indexOfName(form.name());
         if (clash >= 0 && clash != row) {
             editor.showProblem("A variable named \"" + form.name() + "\" already exists.");
-            return;
+            return false;
         }
         EditEvent ev = editor.buildEditEvent();
         if (ev == null) {
-            return;
+            return false;
         }
         boolean stillUpdatable = editor.isInput();
         boolean wasEditingUpdatable = editor.wasEditingUpdatable();
@@ -566,25 +570,23 @@ public class ExpressionNodeExplorer extends JPanel{
             listener.changesMade();
         }
         expressionController.putExpression(ev, row);
-        //the right-hand panel's edits are the ones just saved, so reload it
-        finishRowChange(form.name(), false);
+        //A successfully saved input is now owned by its row, so a reload must not discard it.
+        editor.markImportSaved();
+        editor.markClean();
+        if (loadedName.equals(nameBeforeClick)) {
+            nameBeforeClick = form.name();
+        }
+        loadedName = form.name();
+        return true;
     }
 
-    //After Add/Save: select the row and load it in the right-hand panel. After an Add from the dialog
-    //(keepPanelEdits), a right-hand panel with unsaved edits of its own is left alone.
-    private void finishRowChange(String name, boolean keepPanelEdits) {
+    private void finishRowChange(String name, boolean revealRow) {
         refreshVariableView();
         int savedRow = indexOfName(name);
-        if (savedRow < 0) {
-            clearPanel();
-            return;
-        }
-        if (keepPanelEdits && editor.hasUnsavedEdits()) {
-            return;
+        if (revealRow) {
+            variableView.revealRow(savedRow);
         }
         variableView.selectRow(savedRow);
-        showRowDetails(savedRow);
-        loadRowForEditing(savedRow);
     }
 
     private int indexOfName(String name) {
@@ -619,8 +621,9 @@ public class ExpressionNodeExplorer extends JPanel{
     //Shows an operation's description on a click, and inserts it on a double-click
     private void handleNodeInsertion(DisplayNode descriptor, int clicks) {
         operationDescriptionArea.setText(descriptor.getDescription());
-        if (clicks == 2) {
-            activeEditor().insertNode(descriptor);
+        VariableEditorPanel target = activeEditor();
+        if (clicks == 2 && target.isEnabled()) {
+            target.insertNode(descriptor);
         }
     }
 
