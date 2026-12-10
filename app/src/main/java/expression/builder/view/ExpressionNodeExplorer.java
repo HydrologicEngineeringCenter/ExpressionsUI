@@ -2,40 +2,45 @@ package expression.builder.view;
 
 import expression.builder.controller.ExpressionController;
 import expression.builder.model.ExpressionNodeRegistry;
+import expression.builder.model.VariableTypeLabels;
 import usace.hec.expressions.*;
 
 import javax.swing.*;
 import javax.swing.border.EmptyBorder;
-import javax.swing.event.ChangeEvent;
-import javax.swing.event.ChangeListener;
 
 import expression.builder.model.ExpressionEntry;
-import expression.builder.util.ExpressionFormatter;
 
 
 import java.awt.*;
-import java.awt.event.ActionEvent;
-import java.awt.event.ActionListener;
 import java.awt.event.KeyEvent;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 public class ExpressionNodeExplorer extends JPanel{
     private final static String STRING_EMPTY = "";
-    private ExpressionNode currentExpression;
-    private ExpressionNodeTextBox textBox;
-    private JLabel evaluationLabel;
-    private JTextArea scriptTextArea;
-    private JScrollPane scriptScrollPane;
-    private JTextArea commentTextArea;
-    private JTextArea expresssionTextArea;
+    private JTextArea operationDescriptionArea;
+    private JButton saveButton;
     private VariableTableView variableView;
     private ExpressionController expressionController;
     private JFrame frame;
     private JMenuBar menuBar;
-    private AddVariablePanel formPanel = new AddVariablePanel();
+    //Right-hand panel: edits the row that is loaded from the Variable Table
+    private VariableEditorPanel editor;
+    //The Add Variable dialog's panel while that dialog is open, otherwise null
+    private VariableEditorPanel addEditor;
+    private JDialog addDialog;
+    private final JPanel rightPanel = new JPanel(new BorderLayout());
+    private final java.util.List<Component> disabledEditorControls = new java.util.ArrayList<>();
+    private boolean infixSyntax = true;
+    //Unsaved edits to rows other than the one loaded in the editor, by the row's saved name. Save applies them all.
+    private final Map<String, VariableEditorPanel.Draft> drafts = new HashMap<>();
 
     //NOT IMPLEMENTED IN LIBRARY, software that uses this library must implement an Explorer listener
 
@@ -44,6 +49,11 @@ public class ExpressionNodeExplorer extends JPanel{
         @Override
         public String importUpdatable() {
             return "...";
+        }
+
+        @Override
+        public InputDefinition defineInput(String editingName) {
+            return new InputDefinition("Example Reservoir-Pool Elevation, Current Value", "Example Reservoir-Pool Elevation");
         }
 
         @Override
@@ -67,21 +77,13 @@ public class ExpressionNodeExplorer extends JPanel{
 
         @Override
         public void changesMade() {
-            
+
         }
     };
 
-    //Resolve lost dependency from import if an Updatable needs to be edited
-    private boolean wasEditingUpdatable = false;
-    private String oldName;
-    //Set when re-importing replaces the confirmed variable the current edit started from. Release of
-    //the old host entry is controlled during saving (see saveAsRow), so an edit abandoned after a re-import won't mark
-    // the original entry as released.
-    private boolean importChanged = false;
-    
-    //Set when the editMenu popup requests an edit; carried through to prefill the next Add/Edit Variable dialog.
-    private AddVariablePanel.Result pendingEdit;
-    private JSplitPane expressionPreviewAndScript;
+    private String loadedName;
+    private String nameBeforeClick;
+    private int caretBeforeClick;
 
 
     public ExpressionNodeExplorer() {
@@ -129,14 +131,8 @@ public class ExpressionNodeExplorer extends JPanel{
         fileMenu.add(saveItem);
         menuBar.add(fileMenu);
 
-        //Creates left hand tab Pane
-        JTabbedPane tabbedPane = new JTabbedPane();
-
         variableView = new VariableTableView();
         variableView.setMinimumSize(new Dimension(150, 100));
-
-        //Variable Table Tab
-        tabbedPane.add("Variable Table", variableView);
 
         expressionController = new ExpressionController();
 
@@ -149,73 +145,57 @@ public class ExpressionNodeExplorer extends JPanel{
         variableView.setData(expressionController.getExpressions());
         variableView.setInvalidRows(expressionController.revalidateRows());
 
-        commentTextArea = createGenericText("Comment");
-        expresssionTextArea = createGenericText("Expanded Expression");
+        operationDescriptionArea = createGenericText("Description");
 
-        //Operations Tree Tab
+        //Operations Tree
         ExpressionNodeTreeView treeView = new ExpressionNodeTreeView(nodes, (descriptor, clicks) -> handleNodeInsertion(descriptor, clicks));
 
         treeView.setMinimumSize(new Dimension(150, 100));
 
-        tabbedPane.add("Operations", treeView);
+        //Right hand side: the Variable form over the Expression Editor, Script Format and Evaluation line
+        editor = new VariableEditorPanel(expressionController, () -> listener);
+        editor.setBorder(BorderFactory.createEmptyBorder(0, 0, 8, 8));
+        editor.setOtherUnsavedInput(() -> unsavedInputExcept(loadedName));
+        variableView.setEditedComment(this::editedComment);
 
-        //Node Table List (Unused for now)
-        ExpressionNodeTableView tableView = new ExpressionNodeTableView(nodes);
-        //take out below comment if NodeTableList is needed
-        //tabbedPane.add("Node Table", tableView);
-
-        //finalizes tabbedPane
-        tabbedPane.setMinimumSize(new Dimension(150, 100));
-
-        tabbedPane.setSelectedIndex(0);
-
-        //Creates right hand side typing textBox and evaluationLabel
-
-        textBox = new ExpressionNodeTextBox();
-        textBox.setTextUpdateListener(this::handleTextUpdate);
-        evaluationLabel = createEvaluationLabel();
-        scriptTextArea = createGenericText("Script Format");
-
-
-        JPanel expressionPanel = new JPanel(new BorderLayout());
-        //Split Pane to edit the size of the box where typing happens and the box where the script format of the expression is shown.
-        scriptScrollPane = new JScrollPane(scriptTextArea);
-        expressionPreviewAndScript = new JSplitPane(JSplitPane.VERTICAL_SPLIT, textBox, scriptScrollPane);
-        expressionPanel.add(expressionPreviewAndScript, BorderLayout.CENTER);
-        expressionPanel.add(evaluationLabel, BorderLayout.SOUTH);
-        expressionPanel.add(formPanel, BorderLayout.NORTH);
-        expressionPanel.setBorder(BorderFactory.createEmptyBorder(0, 0, 8, 8));
-
-
-        JButton addModifyButton = new JButton("Add/Modify");
+        JButton addButton = new JButton("Add...");
+        addButton.setToolTipText("Add a new variable to the Variable Table");
+        saveButton = new JButton("Save");
+        saveButton.setToolTipText("Save the changes made to all variables");
         JCheckBox syntaxType = new JCheckBox("Prefix Syntax?");
 
         JPanel buttonPanel = new JPanel(new FlowLayout());
         buttonPanel.add(syntaxType);
-        buttonPanel.add(addModifyButton);
+
+        //Add... and Save sit under the table: Save applies the edits made to every row, not just the loaded one
+        JPanel tableButtonPanel = new JPanel(new FlowLayout(FlowLayout.RIGHT));
+        tableButtonPanel.add(addButton);
+        tableButtonPanel.add(saveButton);
 
         setLayout(new BorderLayout());
 
-        //Combines all lefthand components into a single panel on the left;
-        JPanel leftPanel = new JPanel(new BorderLayout());
-        leftPanel.add(tabbedPane, BorderLayout.CENTER);
+        //Left side: tabs for the Variable Table and the Operations tree (with an operation's Description underneath).
+        JPanel variablePanel = new JPanel(new BorderLayout());
+        variablePanel.add(variableView, BorderLayout.CENTER);
+        variablePanel.add(tableButtonPanel, BorderLayout.SOUTH);
+        variablePanel.setMinimumSize(new Dimension(150, 100));
 
-        //Combine commentTextArea and Expression Text Area before putting into leftPanel
-        JPanel leftText = new JPanel(new BorderLayout());
-        leftText.add(commentTextArea, BorderLayout.NORTH);
-        leftText.add(expresssionTextArea, BorderLayout.SOUTH);
+        JPanel operationsPanel = new JPanel(new BorderLayout());
+        operationsPanel.add(treeView, BorderLayout.CENTER);
+        operationsPanel.add(operationDescriptionArea, BorderLayout.SOUTH);
+        operationsPanel.setMinimumSize(new Dimension(150, 100));
 
-        //Put combined text into leftPanel
-        leftPanel.add(leftText, BorderLayout.SOUTH);
-        leftPanel.setMinimumSize(new Dimension(150, 100));
+        JTabbedPane tabbedPane = new JTabbedPane();
+        tabbedPane.add("Variable Table", variablePanel);
+        tabbedPane.add("Operations", operationsPanel);
+        tabbedPane.setMinimumSize(new Dimension(150, 100));
 
-        //Combines all righthand components into a single panel on the right;
-        JPanel rightPanel = new JPanel(new BorderLayout());
-        rightPanel.add(expressionPanel, BorderLayout.CENTER);
+        //Right side: where expression building takes place
+
+        rightPanel.add(editor, BorderLayout.CENTER);
         rightPanel.add(buttonPanel, BorderLayout.SOUTH);
 
-        //Combine the lefthand tabbedPane with tables and comments on all functions with the right panel where expression building takes place
-        JSplitPane splitPane = new JSplitPane(JSplitPane.HORIZONTAL_SPLIT, leftPanel, rightPanel);
+        JSplitPane splitPane = new JSplitPane(JSplitPane.HORIZONTAL_SPLIT, tabbedPane, rightPanel);
         splitPane.setDividerLocation(400);
         splitPane.setResizeWeight(0.5);
 
@@ -223,187 +203,276 @@ public class ExpressionNodeExplorer extends JPanel{
 
         //ADDING AND SETTING LISTENER SECTION
 
-        //Shows descriptions in bottom left based on which tab is shown
-        tabbedPane.addChangeListener(new ChangeListener() {
-            @Override
-            public void stateChanged(ChangeEvent e) {
-                if (tabbedPane.getSelectedComponent().equals(variableView)) {
-                    commentTextArea.setVisible(true);
-                    commentTextArea.setBorder(BorderFactory.createTitledBorder("Comment"));
-                    expresssionTextArea.setVisible(true);
-                } else if (tabbedPane.getSelectedComponent().equals(treeView)) {
-                    commentTextArea.setBorder(BorderFactory.createTitledBorder("Description"));
-                    commentTextArea.setVisible(true);
-                    expresssionTextArea.setVisible(false);
-                } else {
-                    commentTextArea.setVisible(false);
-                    expresssionTextArea.setVisible(false);
-                }
-                commentTextArea.setText(STRING_EMPTY);
-                expresssionTextArea.setText(STRING_EMPTY);
-            }
-        });
+        addButton.addActionListener(e -> showAddDialog());
 
-        //creates listener that uses the Add Variable Panel
-        addModifyButton.addActionListener(new ActionListener() {
-            @Override
-            public void actionPerformed(ActionEvent e) {
-                try {
-                    saveAsRow();
-                } catch (Exception ex) {
-                    throw new RuntimeException(ex);
-                }
-            }
-        });
+        saveButton.addActionListener(e -> saveChanges());
 
-        //listener that updates Expression Preview to the corresponding sytax based on checkBox
-        syntaxType.addActionListener(new ActionListener() {
-            @Override
-            public void actionPerformed(ActionEvent e) {
-                if (currentExpression != null) {
-                    if (syntaxType.isSelected()) {
-                        textBox.setInfixSyntax(false);
-                    } else {
-                        textBox.setInfixSyntax(true);
-                    }
-                    textBox.setExpressionNodeText(currentExpression);
-                }
+        //listener that updates the Expression Editors to the corresponding syntax based on checkBox
+        syntaxType.addActionListener(e -> {
+            infixSyntax = !syntaxType.isSelected();
+            editor.setInfixSyntax(infixSyntax);
+            if (addEditor != null) {
+                addEditor.setInfixSyntax(infixSyntax);
             }
         });
         //sets a listener which allows ExpressionNodeExplorer to update if variableView is updated
         variableView.setVariableTableListener(new VariableTableListener() {
             @Override
             public void getExpressionText(int row) {
-                //textBox.setNodeText(e.getExpressionNode());
-                ExpressionEntry e = expressionController.getExpressions().get(row);
-//                ExpressionOperator op = e.getExpressionNode().Operator();
-//                ExpressionType t = e.getExpressionNode().resultType();
-//                DisplayNode dn = new DisplayNode() {
-//                    @Override
-//                    public String displayName(boolean infix) {
-//                        return infix ? op.getInfixName() : op.getPrefixName();
-//                    }
-//                    @Override
-//                    public String category() {
-//                        return op.getCategory();
-//                    }
-//                    @Override
-//                    public String defaultSyntax(boolean infix) {
-//                        return infix ? op.getInfixSyntax() : op.getPrefixSyntax();
-//                    }
-//                    @Override
-//                    public List<ExpressionType> getExpressionResultTypes() {
-//                        List<ExpressionType> result = new ArrayList<>();
-//                        result.add(t);
-//                        return result;
-//                    }
-//                    @Override
-//                    public ExpressionOperator getOperator() {
-//                        return op;
-//                    }
-//                };
-                textBox.insertVariableAtCursor(e);
-                //nameField.setText(e.getName());
+                insertIntoExpression(row);
             }
 
             @Override
             public void rowDeleted(int row) {
+                String selectedName = selectedRowName();
                 ExpressionEntry removed = expressionController.getExpression(row);
+                //the row's unsaved edits go with it
+                if (removed.name().equals(loadedName)) {
+                    editor.discardUnsavedImport();
+                    editor.clear();
+                    loadedName = null;
+                }
+                VariableEditorPanel.Draft draft = drafts.remove(removed.name());
+                if (listener != null && draft != null && draft.freshImport()) {
+                    listener.discardImport();
+                }
                 if (listener != null && removed.variableType().equals("Updatable Variable")) {
                     listener.releaseUpdatable(removed.name());
                 }
                 expressionController.removeExpression(row);
-                refreshVariableView();
-            }
-
-            @Override
-            public void editRequested(int row) {
-                ExpressionEntry e = expressionController.getExpression(row);
-                if (e.variableType().equals("Updatable Variable")) {
-                    wasEditingUpdatable = true;
-                    oldName = e.name();
-                } else {
-                    //clear values if edit is requested on non Updatable later
-                    wasEditingUpdatable = false;
-                    oldName = STRING_EMPTY;
-                }
-                //Always clear — a re-import flagged on a previous, abandoned edit must not leak here.
-                importChanged = false;
-                pendingEdit = new AddVariablePanel.Result(e.name(), e.comment(), e.variableType(), e.expression());
-                formPanel.setPrefill(pendingEdit);
-                if (!e.variableType().equals("Updatable Variable")){
-                    //Default value has no stored expression text, only its evaluated result (Object) — prefill
-                    //ExpressionPreview with that result so it can be re-evaluated and re-saved.
-                    textBox.setText(String.valueOf(e.defaultValue()));
-                } else {
-                    textBox.setExpressionNodeText(e.expressionNode());
+                refreshVariableView(selectedName);
+                if (listener != null) {
+                    listener.changesMade();
                 }
             }
 
             @Override
-            public void getTextComment(int row) {
-                ExpressionEntry e = expressionController.getExpression(row);
-                commentTextArea.setText(e.comment());
-                expresssionTextArea.setText(e.expression());
+            public void rowSelected(int row) {
+                syncEditorSelection(row);
+            }
+
+            @Override
+            public void rowClickStarted() {
+                nameBeforeClick = loadedName;
+                caretBeforeClick = editor.getCaretPosition();
+            }
+
+            @Override
+            public void rowDoubleClicked(int row) {
+                if (addEditor == null) {
+                    int previousRow = nameBeforeClick == null ? -1 : indexOfName(nameBeforeClick);
+                    if (previousRow < 0 || previousRow == row || variableView.getSelectedRow() != row) {
+                        return;
+                    }
+                    variableView.selectRow(previousRow);
+                    editor.setCaretPosition(caretBeforeClick);
+                }
+                insertIntoExpression(row);
             }
 
             @Override
             public void rowMoved(int fromRow, int toRow) {
-                expressionController.moveExpression(fromRow, toRow);
-                refreshVariableView();
-            }
-        });
-
-        formPanel.setListener(new AddVariablePanelListener() {
-            @Override
-            public String importRequested() {
-                if (listener==null) {
-                    return STRING_EMPTY;
-                }
-                if (wasEditingUpdatable) {
-                    //Re-importing replaces the previously-confirmed variable this row was tracking.
-                    //Only saveAsRow(), on an actual save, should mutate the host's map; releasing here would invalidate
-                    // the still-valid original entry if this edit is abandoned before saving.
-                    importChanged=true;
-                }
-                wasEditingUpdatable = false;
-                oldName = STRING_EMPTY;
-                return listener.importUpdatable();
-            }
-
-            @Override
-            public void discardImport() {
-                if (listener==null) {
+                if (toRow == fromRow || toRow == fromRow + 1) {
                     return;
                 }
-                listener.discardImport();
-            }
-
-            @Override
-            public void hideScript(boolean constantOrUpdatable) {
-                scriptScrollPane.setVisible(constantOrUpdatable);
-                expressionPreviewAndScript.revalidate();
-                SwingUtilities.invokeLater(() ->
-                        expressionPreviewAndScript.setDividerLocation(constantOrUpdatable ? 0.2 : 0.7));
-            }
-
-            @Override
-            public void constantBorder() {
-                textBox.setBorder("Constant Value");
-            }
-
-            @Override
-            public void updatableBorder() {
-                textBox.setBorder("Default Value");
-            }
-
-            @Override
-            public void expressionBorder() {
-                textBox.setBorder("Expression Preview");
+                String problem = expressionController.checkMove(fromRow, toRow);
+                if (problem != null) {
+                    JOptionPane.showMessageDialog(ExpressionNodeExplorer.this, problem, "Can't Move Variable", JOptionPane.WARNING_MESSAGE);
+                    return;
+                }
+                String selectedName = selectedRowName();
+                expressionController.moveExpression(fromRow, toRow);
+                //unsaved edits are kept by name, so they move with their rows
+                refreshVariableView(selectedName);
+                if (listener != null) {
+                    listener.changesMade();
+                }
             }
         });
-
+        updateEditorEnabled();
     }
+
+    private String selectedRowName() {
+        int row = variableView.getSelectedRow();
+        return row < 0 ? null : expressionController.getExpression(row).name();
+    }
+
+    private void syncEditorSelection(int row) {
+        if (addEditor != null) {
+            return;
+        }
+        //leaving a row keeps its unsaved edits as a draft; Save applies them
+        if (row < 0) {
+            stashEditor();
+            clearPanel();
+        } else if (!expressionController.getExpression(row).name().equals(loadedName)) {
+            stashEditor();
+            loadRowForEditing(row);
+        }
+    }
+
+    //Keeps the loaded row's unsaved edits as a draft before another row (or none) is loaded.
+    private void stashEditor() {
+        if (loadedName == null) {
+            return;
+        }
+        if (editor.hasUnsavedEdits() || editor.hasFreshImport()) {
+            drafts.put(loadedName, editor.toDraft());
+            //tells the host there is something to save
+            if (listener != null) {
+                listener.changesMade();
+            }
+        } else {
+            drafts.remove(loadedName);
+        }
+    }
+
+    //Loads a row, with its unsaved edits if it has a draft. The loaded row's edits then live in the editor.
+    private void loadRowForEditing(int row) {
+        ExpressionEntry entry = expressionController.getExpression(row);
+        VariableEditorPanel.Draft draft = drafts.remove(entry.name());
+        if (draft != null) {
+            editor.restore(entry, draft);
+        } else {
+            editor.load(entry);
+        }
+        loadedName = entry.name();
+        updateEditorEnabled();
+        updateModifiedRows();
+    }
+
+    //The host holds one unsaved Input definition at a time: names the row (other than `except`) that has it, if any.
+    private String unsavedInputExcept(String except) {
+        for (Map.Entry<String, VariableEditorPanel.Draft> d : drafts.entrySet()) {
+            if (d.getValue().freshImport() && !d.getKey().equals(except)) {
+                return d.getKey();
+            }
+        }
+        return null;
+    }
+
+    //A row's comment as edited but not saved (from the editor for the loaded row), or null if the row has no unsaved edits.
+    private String editedComment(int row) {
+        String name = expressionController.getExpression(row).name();
+        if (name.equals(loadedName)) {
+            return editor.hasUnsavedEdits() || editor.hasFreshImport() ? editor.getForm().comment() : null;
+        }
+        VariableEditorPanel.Draft draft = drafts.get(name);
+        return draft == null ? null : draft.form().comment();
+    }
+
+    //Marks the rows with unsaved edits in the table.
+    private void updateModifiedRows() {
+        Set<Integer> rows = new HashSet<>();
+        for (String name : drafts.keySet()) {
+            int row = indexOfName(name);
+            if (row >= 0) {
+                rows.add(row);
+            }
+        }
+        if (loadedName != null && (editor.hasUnsavedEdits() || editor.hasFreshImport()) && indexOfName(loadedName) >= 0) {
+            rows.add(indexOfName(loadedName));
+        }
+        variableView.setModifiedRows(rows);
+    }
+
+    /**
+     * @return {@code true} if any variable has edits that haven't been saved (see {@link #saveChanges()})
+     */
+    public boolean hasUnsavedChanges() {
+        return !drafts.isEmpty() || (loadedName != null && (editor.hasUnsavedEdits() || editor.hasFreshImport()));
+    }
+
+    /**
+     * Saves the edits made to every variable, top to bottom, so {@link #getExpressions()} includes them. A host
+     * should call this before reading the rows when its own OK/Apply is pressed.
+     *
+     * @return {@code true} if everything was saved; otherwise the first row that couldn't be is loaded in the
+     * editor with the reason on its Evaluation line, and it and the rows after it keep their unsaved edits
+     */
+    public boolean saveChanges() {
+        stashEditor();
+        String showName = loadedName;
+        List<String> pending = new ArrayList<>();
+        for (ExpressionEntry entry : expressionController.getExpressions()) {
+            if (drafts.containsKey(entry.name())) {
+                pending.add(entry.name());
+            }
+        }
+        drafts.keySet().retainAll(pending);
+        for (String name : pending) {
+            loadedName = name;
+            editor.restore(expressionController.getExpression(indexOfName(name)), drafts.remove(name));
+            boolean saved;
+            try {
+                saved = applyRowEdits();
+            } catch (Exception ex) {
+                editor.showProblem("Save failed: " + VariableEditorPanel.describe(ex));
+                saved = false;
+            }
+            if (!saved) {
+                //stay on this row so its problem shows
+                refreshVariableView(loadedName);
+                updateEditorEnabled();
+                updateModifiedRows();
+                return false;
+            }
+            if (name.equals(showName)) {
+                showName = loadedName;
+            }
+        }
+        int row = showName == null ? -1 : indexOfName(showName);
+        if (row >= 0) {
+            loadRowForEditing(row);
+        } else {
+            editor.clear();
+            loadedName = null;
+        }
+        refreshVariableView(loadedName);
+        updateEditorEnabled();
+        updateModifiedRows();
+        return true;
+    }
+
+    //Drops every unsaved edit, e.g. when the host loads a different set of rows.
+    private void discardAllEdits() {
+        editor.discardUnsavedImport();
+        if (listener != null && unsavedInputExcept(null) != null) {
+            listener.discardImport();
+        }
+        drafts.clear();
+        editor.clear();
+        loadedName = null;
+    }
+
+    private void insertIntoExpression(int row) {
+        VariableEditorPanel target = activeEditor();
+        if (target.isEnabled()) {
+            target.insertVariable(expressionController.getExpression(row));
+        }
+    }
+
+    //Where the Variable Table and Operations tree insert: the Add Variable dialog while it is open.
+    private VariableEditorPanel activeEditor() {
+        return addEditor != null ? addEditor : editor;
+    }
+
+    private void clearPanel() {
+        editor.clear();
+        loadedName = null;
+        updateEditorEnabled();
+        updateModifiedRows();
+    }
+
+    private void updateEditorEnabled() {
+        if (loadedName != null && addEditor == null) {
+            disabledEditorControls.forEach(component -> component.setEnabled(true));
+            disabledEditorControls.clear();
+        } else if (rightPanel.isEnabled()) {
+            disableEditorControls(rightPanel);
+        }
+    }
+
     /**
      * The File menu (currently just Save) built for this panel.
      * Note: As a JPanel, it has no window of its own to hang a menu bar off of, an embedding app can attach this to its own JFrame/JDialog via
@@ -414,9 +483,11 @@ public class ExpressionNodeExplorer extends JPanel{
     }
 
     /**
-     * Persists the variable database to disk. Safe to call directly, an embedding app can trigger a save on its own close/dispose path.
+     * Saves every variable's edits (see {@link #saveChanges()}), then persists the variable database to disk. Safe to call
+     * directly, an embedding app can trigger a save on its own close/dispose path.
      */
     public void save() {
+        saveChanges();
         try {
             expressionController.save();
         } catch (IOException ex) {
@@ -442,28 +513,153 @@ public class ExpressionNodeExplorer extends JPanel{
         return true;
     }
 
-    private void saveAsRow() throws Exception {
-        pendingEdit = null;
-
-        AddVariablePanel.Result form = formPanel.getResult();
-        String expression = form.variableType().equals("Updatable Variable")? form.expression() : textBox.getExpression();
-
-        //check if panel has a name or expression is not valid when row added isn't an Updatable Variable
-        if (!formPanel.hasValidInput() || (currentExpression == null && !form.variableType().equals("Updatable Variable"))){
+    //"Add..." under the table: opens the Add Variable dialog. It isn't modal, so the Variable Table and the
+    //Operations tree can still insert into it with a double-click.
+    private void showAddDialog() {
+        if (addDialog != null) {
+            addDialog.toFront();
             return;
         }
+        //the loaded row keeps its unsaved edits while the dialog is open
+        addEditor = new VariableEditorPanel(expressionController, () -> listener);
+        addEditor.setTitle("Add Variable");
+        addEditor.setOtherUnsavedInput(() -> editor.hasFreshImport() && loadedName != null ? loadedName : unsavedInputExcept(loadedName));
+        addEditor.setInfixSyntax(infixSyntax);
+        updateEditorEnabled();
 
-        EditEvent ev = expressionController.createEditEvent(this, form.name(), expression, form.comment(), form.variableType(), textBox.getExpression());
+        Window owner = SwingUtilities.getWindowAncestor(this);
+        JDialog dialog = new JDialog(owner, "Add Variable", Dialog.ModalityType.MODELESS);
+        dialog.setDefaultCloseOperation(WindowConstants.DO_NOTHING_ON_CLOSE);
+
+        JLabel hint = new JLabel("Double-click a Variable Table row or an operation to insert it.");
+        hint.setBorder(BorderFactory.createEmptyBorder(0, 8, 0, 0));
+        JButton add = new JButton("Add");
+        JButton cancel = new JButton("Cancel");
+        JPanel buttons = new JPanel(new FlowLayout(FlowLayout.RIGHT));
+        buttons.add(add);
+        buttons.add(cancel);
+        JPanel south = new JPanel(new BorderLayout());
+        south.add(hint, BorderLayout.WEST);
+        south.add(buttons, BorderLayout.EAST);
+
+        JPanel content = new JPanel(new BorderLayout());
+        content.setBorder(BorderFactory.createEmptyBorder(8, 8, 0, 8));
+        content.add(addEditor, BorderLayout.CENTER);
+        content.add(south, BorderLayout.SOUTH);
+        dialog.setContentPane(content);
+        dialog.getRootPane().setDefaultButton(add);
+
+        add.addActionListener(e -> {
+            try {
+                String name = addRow(addEditor);
+                if (name != null) {
+                    closeAddDialog(false);
+                    finishRowChange(name, true);
+                }
+            } catch (Exception ex) {
+                addEditor.showProblem("Add failed: " + VariableEditorPanel.describe(ex));
+            }
+        });
+        cancel.addActionListener(e -> closeAddDialog(true));
+        dialog.addWindowListener(new WindowAdapter() {
+            @Override
+            public void windowClosing(WindowEvent e) {
+                closeAddDialog(true);
+            }
+        });
+
+        addDialog = dialog;
+        //sized to fit the form plus an Expression Editor with room to type in
+        dialog.pack();
+        dialog.setSize(Math.max(700, dialog.getWidth()), dialog.getHeight());
+        dialog.setLocationRelativeTo(this);
+        dialog.setVisible(true);
+        addEditor.resetSplit();
+        addEditor.focusName();
+    }
+
+    private void disableEditorControls(Component component) {
+        if (component.isEnabled()) {
+            disabledEditorControls.add(component);
+            component.setEnabled(false);
+        }
+        if (component instanceof Container container) {
+            for (Component child : container.getComponents()) {
+                disableEditorControls(child);
+            }
+        }
+    }
+
+    private void closeAddDialog(boolean discard) {
+        if (addDialog == null) {
+            return;
+        }
+        if (discard) {
+            addEditor.discardUnsavedImport();
+        }
+        JDialog dialog = addDialog;
+        addDialog = null;
+        addEditor = null;
+        dialog.dispose();
+        if (discard) {
+            syncEditorSelection(variableView.getSelectedRow());
+        }
+        updateEditorEnabled();
+    }
+
+    //Adds the variable described by the given panel as a new row. Returns its name, or null (after saying
+    //why in that panel) if it couldn't be added.
+    private String addRow(VariableEditorPanel from) throws Exception {
+        AddVariablePanel.Result form = from.getForm();
+        if (indexOfName(form.name()) >= 0) {
+            from.showProblem("A variable named \"" + form.name() + "\" already exists. Pick a different name.");
+            return null;
+        }
+        boolean updatable = from.isInput();
+        if (updatable && !from.hasFreshImport()) {
+            from.showProblem("Click Define... before adding a new " + VariableTypeLabels.display(form.variableType()) + ".");
+            return null;
+        }
+        EditEvent ev = from.buildEditEvent();
         if (ev == null) {
-            return;
+            return null;
         }
-        boolean stillUpdatable = form.variableType().equals("Updatable Variable");
+        if (listener != null) {
+            if (updatable) {
+                listener.confirmUpdatableSaved(form.name());
+            }
+            listener.changesMade();
+        }
+        expressionController.putExpression(ev);
+        return form.name();
+    }
+
+    //Writes the editor back to the row that is loaded, renaming it in place if the name changed.
+    private boolean applyRowEdits() throws Exception {
+        int row = loadedName == null ? -1 : indexOfName(loadedName);
+        if (row < 0) {
+            editor.showProblem("Select a row to save, or use Add... for a new variable.");
+            return false;
+        }
+        AddVariablePanel.Result form = editor.getForm();
+        int clash = indexOfName(form.name());
+        if (clash >= 0 && clash != row) {
+            editor.showProblem("A variable named \"" + form.name() + "\" already exists.");
+            return false;
+        }
+        EditEvent ev = editor.buildEditEvent();
+        if (ev == null) {
+            return false;
+        }
+        boolean stillUpdatable = editor.isInput();
+        boolean wasEditingUpdatable = editor.wasEditingUpdatable();
+        String oldName = editor.oldName();
         if (listener!=null){
             if (wasEditingUpdatable) {
                 if (!stillUpdatable) {
                     //Converted away from Updatable Variable, delete the host's entry
                     listener.releaseUpdatable(oldName);
-                } else if (importChanged) {
+                } else if (editor.importChanged()) {
                     //Re-imported: the old entry is being fully replaced by a different host variable name.
                     listener.releaseUpdatable(oldName);
                     listener.confirmUpdatableSaved(form.name());
@@ -480,31 +676,49 @@ public class ExpressionNodeExplorer extends JPanel{
             }
             listener.changesMade();
         }
-        wasEditingUpdatable = false;
-        oldName = "";
-        importChanged = false;
+        expressionController.putExpression(ev, row);
+        //A successfully saved input is now owned by its row, so a reload must not discard it.
+        editor.markImportSaved();
+        editor.markClean();
+        if (loadedName.equals(nameBeforeClick)) {
+            nameBeforeClick = form.name();
+        }
+        loadedName = form.name();
+        return true;
+    }
 
-        formPanel.reset();
-        textBox.setText(STRING_EMPTY);
-        expressionController.putExpression(ev);
+    private void finishRowChange(String name, boolean revealRow) {
         refreshVariableView();
+        int savedRow = indexOfName(name);
+        if (revealRow) {
+            variableView.revealRow(savedRow);
+        }
+        variableView.selectRow(savedRow);
+    }
+
+    private int indexOfName(String name) {
+        List<ExpressionEntry> rows = expressionController.getExpressions();
+        for (int i = 0; i < rows.size(); i++) {
+            if (rows.get(i).name().equals(name)) {
+                return i;
+            }
+        }
+        return -1;
     }
 
     //Recomputes which rows reference a variable not defined by an earlier row, then repaints the table.
     private void refreshVariableView() {
-        variableView.setInvalidRows(expressionController.revalidateRows());
-        variableView.refresh();
+        refreshVariableView(null);
     }
 
-
-    private JLabel createEvaluationLabel() {
-        JLabel label = new JLabel("Evaluation: N/A");
-        label.setBorder(BorderFactory.createEmptyBorder(6, 12, 6, 12));
-        label.setFont(new Font("SansSerif", Font.BOLD, 14));
-        label.setForeground(new Color(0x2C, 0x5F, 0x8A));
-        label.setBackground(new Color(0xF5, 0xF5, 0xF5));
-        label.setOpaque(true);
-        return label;
+    private void refreshVariableView(String selectedName) {
+        variableView.setInvalidRows(expressionController.revalidateRows());
+        updateModifiedRows();
+        if (selectedName == null) {
+            variableView.refresh();
+        } else {
+            variableView.refreshKeepingSelection(indexOfName(selectedName));
+        }
     }
 
     private JTextArea createGenericText(String name) {
@@ -520,89 +734,24 @@ public class ExpressionNodeExplorer extends JPanel{
         return genericText;
     }
 
-    //called for every update in ExpressionPreview
-    private void handleTextUpdate(String text) {
-        try {
-            if (!text.isEmpty()) {
-                currentExpression = expressionController.parseExpression(text);
-            } else {
-                currentExpression = null;
-            }
-            updateEvaluationLabel();
-            updateScriptTextArea(text);
-        } catch (Exception e) {
-            handleError(e, "Parse Error");
-        }
-    }
-
-    //Inserts nodes into ExpressionPreview when tree components are clicked
+    //Shows an operation's description on a click, and inserts it on a double-click
     private void handleNodeInsertion(DisplayNode descriptor, int clicks) {
-        try {
-            commentTextArea.setText(descriptor.getDescription());
-            if (clicks == 2) {
-                textBox.insertNodeAtCursor(descriptor);
-            }
-        } catch (Exception e) {
-            // Fallback: insert the default syntax string directly.
-            // This keeps the UI resilient even when constructor reflection fails.
-            try {
-                String fallbackSyntax = descriptor.defaultSyntax(false);
-                if (fallbackSyntax != null && !fallbackSyntax.isEmpty()) {
-                    textBox.insertTextAtCursor(fallbackSyntax);
-                    return;
-                }
-            } catch (Exception ex) { /* ignore */ }
-
-            // If fallback also fails, show error in the label
-            handleError(e, "Insert Error");
+        operationDescriptionArea.setText(descriptor.getDescription());
+        VariableEditorPanel target = activeEditor();
+        if (clicks == 2 && target.isEnabled()) {
+            target.insertNode(descriptor);
         }
-    }
-
-    //Called when ExpressionPreview is edited
-    private void updateEvaluationLabel() {
-        if (currentExpression == null) {
-            evaluationLabel.setText("Evaluation: N/A");
-            evaluationLabel.setForeground(new Color(0x2C, 0x5F, 0x8A));
-            return;
-        }
-        try {
-            Object result = expressionController.evaluateSafely(currentExpression);
-            evaluationLabel.setText("Evaluation: " + (result != null ? result : "null"));
-            evaluationLabel.setForeground(new Color(0x4C, 0xAF, 0x50));
-        } catch (Exception e) {
-            handleError(e, "Evaluation Error");
-        }
-    }
-
-    //Also called when ExpressionPreview is edited
-    private void updateScriptTextArea(String text) {
-        if (currentExpression == null) {
-            scriptTextArea.setText("N/A");
-        }
-        else {
-            scriptTextArea.setText(ExpressionFormatter.scriptPrint(text));
-        }
-    }
-
-
-
-    //Error handling method to update evaluationLabel
-    private void handleError(Exception e, String context) {
-        String msg = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
-        if (e.getCause() != null) {
-            Throwable cause = e.getCause();
-            msg = cause.getMessage() != null ? cause.getMessage() : cause.getClass().getSimpleName();
-        }
-        evaluationLabel.setText("Evaluation: " + context + " (" + msg + ")");
-        evaluationLabel.setForeground(new Color(0xD3, 0x2F, 0x2F));
-        currentExpression = null;
     }
 
     //Helper method to load data through an outside source that saved the table rows
     public void setExpressions(List<ExpressionEntry> db){
+        //a new set of rows (e.g. the host switched to another state variable): nothing from before is loaded
+        closeAddDialog(true);
+        discardAllEdits();
         expressionController.setExpressions(db);
         variableView.setData(expressionController.getExpressions());
         refreshVariableView();
+        clearPanel();
     }
 
     //Helper method to allow saving of expression rows to external variable
