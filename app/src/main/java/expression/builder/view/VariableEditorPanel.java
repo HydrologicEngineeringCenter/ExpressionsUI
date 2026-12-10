@@ -40,6 +40,13 @@ public class VariableEditorPanel extends JPanel {
 
     private String cleanPreviewText = STRING_EMPTY;
     private AddVariablePanel.Result cleanForm;
+    //Names another row whose Input definition isn't saved yet, or null. The host holds one such definition at a time.
+    private Supplier<String> otherUnsavedInput = () -> null;
+
+    /** A row's unsaved edits, kept while another row is loaded. */
+    public record Draft(AddVariablePanel.Result form, String expressionText, boolean wasEditingUpdatable, String oldName,
+                        boolean importChanged, boolean freshImport) {
+    }
 
     public VariableEditorPanel(ExpressionController expressionController, Supplier<ExplorerListener> host) {
         super(new BorderLayout());
@@ -63,6 +70,11 @@ public class VariableEditorPanel extends JPanel {
             public ExplorerListener.InputDefinition importRequested() {
                 ExplorerListener listener = host.get();
                 if (listener == null) {
+                    return null;
+                }
+                String other = otherUnsavedInput.get();
+                if (other != null) {
+                    showProblem("Save first: the Input Variable \"" + other + "\" has a definition that isn't saved yet.");
                     return null;
                 }
                 ExplorerListener.InputDefinition definition = listener.defineInput(wasEditingUpdatable ? oldName : null);
@@ -135,8 +147,13 @@ public class VariableEditorPanel extends JPanel {
         formPanel.setBorder(BorderFactory.createTitledBorder(title));
     }
 
-    //Loads a table row into the form and editor.
+    void setOtherUnsavedInput(Supplier<String> otherUnsavedInput) {
+        this.otherUnsavedInput = otherUnsavedInput;
+    }
+
+    //Loads a table row into the form and editor. An unsaved Input definition here is left with the host (see discardUnsavedImport).
     public void load(ExpressionEntry e) {
+        freshImport = false;
         boolean input = e.variableType().equals(AddVariablePanel.INPUT_TYPE);
         wasEditingUpdatable = input;
         oldName = input ? e.name() : STRING_EMPTY;
@@ -161,7 +178,27 @@ public class VariableEditorPanel extends JPanel {
         markClean();
     }
 
+    //This panel's unsaved edits, to restore later with restore().
+    public Draft toDraft() {
+        return new Draft(formPanel.getResult(), textBox.getExpression(), wasEditingUpdatable, oldName, importChanged, freshImport);
+    }
+
+    //Loads the row, then puts back the unsaved edits made to it. Saving compares against the row as it is stored.
+    public void restore(ExpressionEntry e, Draft draft) {
+        load(e);
+        formPanel.setPrefill(draft.form());
+        textBox.setText(draft.expressionText());
+        wasEditingUpdatable = draft.wasEditingUpdatable();
+        oldName = draft.oldName();
+        importChanged = draft.importChanged();
+        freshImport = draft.freshImport();
+        if (isInput()) {
+            showDefaultValueEvaluation(draft.form().defaultValue());
+        }
+    }
+
     public void clear() {
+        freshImport = false;
         wasEditingUpdatable = false;
         oldName = STRING_EMPTY;
         importChanged = false;

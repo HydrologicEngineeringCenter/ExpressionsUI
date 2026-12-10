@@ -12,7 +12,7 @@ public class VariableTableModel extends AbstractTableModel {
         this.data = data;
     }
 
-    private final String[] columns = {"Index", "Type", "Name", "Expression", "Default Value"};
+    private final String[] columns = {"Index", "Type", "Name", "Value", "Default Value"};
 
     @Override
     public int getRowCount() {
@@ -42,10 +42,17 @@ public class VariableTableModel extends AbstractTableModel {
                     ? VariableTypeLabels.display(d.variableType()) + " (Output)"
                     : VariableTypeLabels.display(d.variableType());
             case 2 -> d.name();
-            case 3 -> d.variableType().equals(VariableTypes.EXPRESSION_HOLDER) ? "Click to View" : d.expression();
+            case 3 -> d.expression();
             case 4 -> d.defaultValue();
             default -> null;
         };
+    }
+
+    public static final int NAME_COLUMN = 2;
+    public static final int VALUE_COLUMN = 3;
+
+    public ExpressionEntry getEntry(int rowIndex) {
+        return data.get(rowIndex);
     }
 
     @Override

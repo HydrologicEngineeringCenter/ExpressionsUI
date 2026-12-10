@@ -10,14 +10,18 @@ import java.awt.*;
 import java.awt.datatransfer.DataFlavor;
 import java.awt.datatransfer.Transferable;
 import java.awt.datatransfer.UnsupportedFlavorException;
+import java.awt.event.KeyEvent;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 import java.io.IOException;
 import java.util.List;
 import java.util.Set;
+import java.util.function.IntFunction;
 
 public class VariableTableView extends JPanel {
     private static final Color INVALID_ROW_COLOR = new Color(255, 205, 205);
+    //width of the "..." button at the right edge of a Value cell
+    private static final int VALUE_BUTTON_WIDTH = 24;
 
     private JTable table;
     private final VariableTableModel model;
@@ -29,6 +33,14 @@ public class VariableTableView extends JPanel {
     private Set<Integer> invalidRows = Set.of();
     private int popupRow = -1;
     private boolean restoringSelection;
+    //Model rows whose edits haven't been saved yet
+    private Set<Integer> modifiedRows = Set.of();
+    //A row's comment as edited but not saved, or null if the row has no unsaved edits
+    private IntFunction<String> editedComment = row -> null;
+    //True from a press on a Value cell's "..." button until its click, so the table ignores that press
+    private boolean valueButtonPressed;
+    private JDialog valueDialog;
+    private JTextArea valueText;
 
     public VariableTableView(){
         setLayout(new BorderLayout());
@@ -38,11 +50,57 @@ public class VariableTableView extends JPanel {
         table = new JTable(model) {
             @Override
             protected void processMouseEvent(MouseEvent e) {
+                //"...": show the value without selecting the row, so the row being edited stays loaded
+                if (e.getID() == MouseEvent.MOUSE_PRESSED) {
+                    valueButtonPressed = SwingUtilities.isLeftMouseButton(e) && onValueButton(e.getPoint());
+                    if (valueButtonPressed) {
+                        showValue(modelRowAt(e), getCellRect(rowAtPoint(e.getPoint()), columnAtPoint(e.getPoint()), false));
+                        return;
+                    }
+                } else if (valueButtonPressed && (e.getID() == MouseEvent.MOUSE_RELEASED || e.getID() == MouseEvent.MOUSE_CLICKED)) {
+                    valueButtonPressed = e.getID() == MouseEvent.MOUSE_RELEASED;
+                    return;
+                }
                 if (listener != null && e.getID() == MouseEvent.MOUSE_PRESSED
                         && SwingUtilities.isLeftMouseButton(e) && e.getClickCount() == 1) {
                     listener.rowClickStarted();
                 }
                 super.processMouseEvent(e);
+            }
+
+            @Override
+            protected void processMouseMotionEvent(MouseEvent e) {
+                if (!(valueButtonPressed && e.getID() == MouseEvent.MOUSE_DRAGGED)) {
+                    super.processMouseMotionEvent(e);
+                }
+            }
+
+            //The row's comment, if it has one
+            @Override
+            public String getToolTipText(MouseEvent e) {
+                if (onValueButton(e.getPoint())) {
+                    return "Show the full value";
+                }
+                int row = modelRowAt(e);
+                if (row < 0) {
+                    return null;
+                }
+                String saved = blankToEmpty(model.getEntry(row).comment());
+                String edited = editedComment.apply(row);
+                boolean modified = edited != null || modifiedRows.contains(row);
+                edited = blankToEmpty(edited);
+                StringBuilder tip = new StringBuilder();
+                if (modified && !edited.equals(saved)) {
+                    //the comment itself was edited: show the new one, then the saved one
+                    tip.append(edited.isEmpty() ? "<i>Comment removed</i>" : "<b>" + toHtml(edited) + "</b> <i>(edited)</i>");
+                    tip.append("<br>Saved: ").append(saved.isEmpty() ? "<i>none</i>" : toHtml(saved));
+                } else if (!saved.isEmpty()) {
+                    tip.append(toHtml(saved));
+                }
+                if (modified) {
+                    tip.append(tip.length() > 0 ? "<br><br>" : "").append("<i>Unsaved changes. Click Save to keep them.</i>");
+                }
+                return tip.length() == 0 ? null : "<html>" + tip + "</html>";
             }
         };
         popup = new JPopupMenu();
@@ -52,11 +110,12 @@ public class VariableTableView extends JPanel {
         table.setDropMode(DropMode.INSERT_ROWS);
         table.setTransferHandler(new RowReorderHandler());
         table.setDefaultRenderer(Object.class, new InvalidRowRenderer());
+        table.getColumnModel().getColumn(VariableTableModel.VALUE_COLUMN).setCellRenderer(new ValueRenderer());
 
         table.getColumnModel().getColumn(0).setPreferredWidth(55);
         table.getColumnModel().getColumn(1).setPreferredWidth(100);
         table.getColumnModel().getColumn(2).setPreferredWidth(120);
-        table.getColumnModel().getColumn(3).setPreferredWidth(100);
+        table.getColumnModel().getColumn(3).setPreferredWidth(160);
         table.getColumnModel().getColumn(4).setPreferredWidth(120);
 
         JMenuItem removeItem = new JMenuItem("Remove row");
@@ -152,11 +211,63 @@ public class VariableTableView extends JPanel {
     private void notifySelection() {
         if (listener != null) {
             listener.rowSelected(getSelectedRow());
-            int row = getSelectedRow();
-            if (row >= 0) {
-                listener.getTextComment(row);
-            }
         }
+    }
+
+    private boolean onValueButton(Point p) {
+        int viewRow = table.rowAtPoint(p);
+        int viewColumn = table.columnAtPoint(p);
+        if (viewRow < 0 || viewColumn < 0 || table.convertColumnIndexToModel(viewColumn) != VariableTableModel.VALUE_COLUMN) {
+            return false;
+        }
+        Object value = table.getValueAt(viewRow, viewColumn);
+        if (value == null || value.toString().isEmpty()) {
+            return false;
+        }
+        Rectangle cell = table.getCellRect(viewRow, viewColumn, false);
+        return p.x >= cell.x + cell.width - VALUE_BUTTON_WIDTH;
+    }
+
+    //A small window with the row's whole value, for values too long for the cell. Reused for each row.
+    private void showValue(int modelRow, Rectangle cell) {
+        ExpressionEntry entry = model.getEntry(modelRow);
+        if (valueDialog == null) {
+            valueDialog = new JDialog(SwingUtilities.getWindowAncestor(this), Dialog.ModalityType.MODELESS);
+            valueText = new JTextArea(6, 40);
+            valueText.setEditable(false);
+            valueText.setLineWrap(true);
+            valueText.setWrapStyleWord(true);
+            valueText.setFont(new Font("Monospaced", Font.PLAIN, 13));
+            valueText.setBorder(BorderFactory.createEmptyBorder(6, 6, 6, 6));
+            JButton close = new JButton("Close");
+            close.addActionListener(e -> valueDialog.setVisible(false));
+            JPanel buttons = new JPanel(new FlowLayout(FlowLayout.RIGHT));
+            buttons.add(close);
+            JPanel content = new JPanel(new BorderLayout());
+            content.add(new JScrollPane(valueText), BorderLayout.CENTER);
+            content.add(buttons, BorderLayout.SOUTH);
+            valueDialog.setContentPane(content);
+            valueDialog.getRootPane().registerKeyboardAction(e -> valueDialog.setVisible(false),
+                    KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0), JComponent.WHEN_IN_FOCUSED_WINDOW);
+            valueDialog.pack();
+        }
+        valueDialog.setTitle(entry.name() + " Value");
+        valueText.setText(entry.expression());
+        valueText.setCaretPosition(0);
+        if (!valueDialog.isVisible()) {
+            Point below = new Point(cell.x, cell.y + cell.height);
+            SwingUtilities.convertPointToScreen(below, table);
+            valueDialog.setLocation(below);
+        }
+        valueDialog.setVisible(true);
+    }
+
+    private static String blankToEmpty(String text) {
+        return text == null || text.isBlank() ? "" : text.strip();
+    }
+
+    private static String toHtml(String text) {
+        return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\n", "<br>");
     }
 
     public void setVariableTableListener(VariableTableListener listener){
@@ -207,6 +318,17 @@ public class VariableTableView extends JPanel {
         this.invalidRows = invalidRows;
     }
 
+    //Model-row indices with edits that haven't been saved: their names show a trailing "*".
+    //Supplies a row's edited comment for its tooltip: null if the row has no unsaved edits.
+    void setEditedComment(IntFunction<String> editedComment) {
+        this.editedComment = editedComment;
+    }
+
+    void setModifiedRows(Set<Integer> modifiedRows) {
+        this.modifiedRows = modifiedRows;
+        table.repaint();
+    }
+
     public VariableTableModel getModel(){
         return this.model;
     }
@@ -235,11 +357,41 @@ public class VariableTableView extends JPanel {
         public Component getTableCellRendererComponent(JTable table, Object value, boolean isSelected,
                                                        boolean hasFocus, int row, int column) {
             Component c = super.getTableCellRendererComponent(table, value, isSelected, hasFocus, row, column);
+            int modelRow = table.convertRowIndexToModel(row);
             if (!isSelected) {
-                int modelRow = table.convertRowIndexToModel(row);
                 c.setBackground(invalidRows.contains(modelRow) ? INVALID_ROW_COLOR : table.getBackground());
             }
+            if (table.convertColumnIndexToModel(column) == VariableTableModel.NAME_COLUMN && modifiedRows.contains(modelRow)) {
+                setText(value + " *");
+                setFont(getFont().deriveFont(Font.ITALIC));
+            }
             return c;
+        }
+    }
+
+    //Value cells: the value, with a "..." button at the right edge that opens the whole value.
+    private class ValueRenderer implements javax.swing.table.TableCellRenderer {
+        private final InvalidRowRenderer text = new InvalidRowRenderer();
+        private final JButton button = new JButton("...");
+        private final JPanel panel = new JPanel(new BorderLayout());
+
+        ValueRenderer() {
+            button.setMargin(new Insets(0, 0, 0, 0));
+            button.setFocusable(false);
+            button.setPreferredSize(new Dimension(VALUE_BUTTON_WIDTH, 1));
+            panel.add(button, BorderLayout.EAST);
+        }
+
+        @Override
+        public Component getTableCellRendererComponent(JTable table, Object value, boolean isSelected,
+                                                       boolean hasFocus, int row, int column) {
+            Component c = text.getTableCellRendererComponent(table, value, isSelected, hasFocus, row, column);
+            if (value == null || value.toString().isEmpty()) {
+                return c;
+            }
+            panel.add(c, BorderLayout.CENTER);
+            panel.setBackground(c.getBackground());
+            return panel;
         }
     }
 

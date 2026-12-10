@@ -3,7 +3,6 @@ package expression.builder.view;
 public interface VariableTableListener {
     public void getExpressionText(int row);
     public void rowDeleted(int row);
-    void getTextComment(int row);
     void rowMoved(int fromRow, int toRow);
 
     /** A first left-button press, before the table changes selection. */

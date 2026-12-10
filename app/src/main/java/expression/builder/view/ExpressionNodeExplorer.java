@@ -16,12 +16,15 @@ import java.awt.event.KeyEvent;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 public class ExpressionNodeExplorer extends JPanel{
     private final static String STRING_EMPTY = "";
-    private JTextArea commentTextArea;
-    private JTextArea expresssionTextArea;
     private JTextArea operationDescriptionArea;
     private JButton saveButton;
     private VariableTableView variableView;
@@ -36,6 +39,8 @@ public class ExpressionNodeExplorer extends JPanel{
     private final JPanel rightPanel = new JPanel(new BorderLayout());
     private final java.util.List<Component> disabledEditorControls = new java.util.ArrayList<>();
     private boolean infixSyntax = true;
+    //Unsaved edits to rows other than the one loaded in the editor, by the row's saved name. Save applies them all.
+    private final Map<String, VariableEditorPanel.Draft> drafts = new HashMap<>();
 
     //NOT IMPLEMENTED IN LIBRARY, software that uses this library must implement an Explorer listener
 
@@ -140,8 +145,6 @@ public class ExpressionNodeExplorer extends JPanel{
         variableView.setData(expressionController.getExpressions());
         variableView.setInvalidRows(expressionController.revalidateRows());
 
-        commentTextArea = createGenericText("Comment");
-        expresssionTextArea = createGenericText("Expanded Expression");
         operationDescriptionArea = createGenericText("Description");
 
         //Operations Tree
@@ -152,32 +155,29 @@ public class ExpressionNodeExplorer extends JPanel{
         //Right hand side: the Variable form over the Expression Editor, Script Format and Evaluation line
         editor = new VariableEditorPanel(expressionController, () -> listener);
         editor.setBorder(BorderFactory.createEmptyBorder(0, 0, 8, 8));
+        editor.setOtherUnsavedInput(() -> unsavedInputExcept(loadedName));
+        variableView.setEditedComment(this::editedComment);
 
         JButton addButton = new JButton("Add...");
         addButton.setToolTipText("Add a new variable to the Variable Table");
         saveButton = new JButton("Save");
-        saveButton.setToolTipText("Save changes to the selected variable");
+        saveButton.setToolTipText("Save the changes made to all variables");
         JCheckBox syntaxType = new JCheckBox("Prefix Syntax?");
 
         JPanel buttonPanel = new JPanel(new FlowLayout());
         buttonPanel.add(syntaxType);
-        buttonPanel.add(saveButton);
 
+        //Add... and Save sit under the table: Save applies the edits made to every row, not just the loaded one
         JPanel tableButtonPanel = new JPanel(new FlowLayout(FlowLayout.RIGHT));
         tableButtonPanel.add(addButton);
+        tableButtonPanel.add(saveButton);
 
         setLayout(new BorderLayout());
 
-        //Left side: tabs for the Variable Table and the Operations tree. Each tab carries its own detail
-        //areas underneath (Comment/Expanded Expression for a row, Description for an operation).
-        JPanel variableText = new JPanel(new BorderLayout());
-        variableText.add(tableButtonPanel, BorderLayout.NORTH);
-        variableText.add(commentTextArea, BorderLayout.CENTER);
-        variableText.add(expresssionTextArea, BorderLayout.SOUTH);
-
+        //Left side: tabs for the Variable Table and the Operations tree (with an operation's Description underneath).
         JPanel variablePanel = new JPanel(new BorderLayout());
         variablePanel.add(variableView, BorderLayout.CENTER);
-        variablePanel.add(variableText, BorderLayout.SOUTH);
+        variablePanel.add(tableButtonPanel, BorderLayout.SOUTH);
         variablePanel.setMinimumSize(new Dimension(150, 100));
 
         JPanel operationsPanel = new JPanel(new BorderLayout());
@@ -205,11 +205,7 @@ public class ExpressionNodeExplorer extends JPanel{
 
         addButton.addActionListener(e -> showAddDialog());
 
-        saveButton.addActionListener(e -> {
-            if (saveRow()) {
-                finishRowChange(loadedName, false);
-            }
-        });
+        saveButton.addActionListener(e -> saveChanges());
 
         //listener that updates the Expression Editors to the corresponding syntax based on checkBox
         syntaxType.addActionListener(e -> {
@@ -230,6 +226,16 @@ public class ExpressionNodeExplorer extends JPanel{
             public void rowDeleted(int row) {
                 String selectedName = selectedRowName();
                 ExpressionEntry removed = expressionController.getExpression(row);
+                //the row's unsaved edits go with it
+                if (removed.name().equals(loadedName)) {
+                    editor.discardUnsavedImport();
+                    editor.clear();
+                    loadedName = null;
+                }
+                VariableEditorPanel.Draft draft = drafts.remove(removed.name());
+                if (listener != null && draft != null && draft.freshImport()) {
+                    listener.discardImport();
+                }
                 if (listener != null && removed.variableType().equals("Updatable Variable")) {
                     listener.releaseUpdatable(removed.name());
                 }
@@ -265,13 +271,8 @@ public class ExpressionNodeExplorer extends JPanel{
             }
 
             @Override
-            public void getTextComment(int row) {
-                showRowDetails(row);
-            }
-
-            @Override
             public void rowMoved(int fromRow, int toRow) {
-                if (toRow == fromRow || toRow == fromRow + 1 || !confirmLeavingRow()) {
+                if (toRow == fromRow || toRow == fromRow + 1) {
                     return;
                 }
                 String problem = expressionController.checkMove(fromRow, toRow);
@@ -281,11 +282,8 @@ public class ExpressionNodeExplorer extends JPanel{
                 }
                 String selectedName = selectedRowName();
                 expressionController.moveExpression(fromRow, toRow);
+                //unsaved edits are kept by name, so they move with their rows
                 refreshVariableView(selectedName);
-                if (loadedName != null && (editor.hasUnsavedEdits() || editor.hasFreshImport())) {
-                    // A successful Save cleans the form. Any remaining edits were discarded.
-                    loadRowForEditing(indexOfName(loadedName));
-                }
                 if (listener != null) {
                     listener.changesMade();
                 }
@@ -303,44 +301,148 @@ public class ExpressionNodeExplorer extends JPanel{
         if (addEditor != null) {
             return;
         }
+        //leaving a row keeps its unsaved edits as a draft; Save applies them
         if (row < 0) {
+            stashEditor();
             clearPanel();
         } else if (!expressionController.getExpression(row).name().equals(loadedName)) {
-            if (!confirmLeavingRow()) {
-                variableView.selectRow(indexOfName(loadedName));
-                return;
-            }
-            // Saving refreshes the table and reselects the saved row.
-            if (variableView.getSelectedRow() != row) {
-                variableView.selectRow(row);
-                return;
-            }
+            stashEditor();
             loadRowForEditing(row);
         }
     }
 
-    private boolean confirmLeavingRow() {
-        if (loadedName == null || (!editor.hasUnsavedEdits() && !editor.hasFreshImport())) {
-            return true;
+    //Keeps the loaded row's unsaved edits as a draft before another row (or none) is loaded.
+    private void stashEditor() {
+        if (loadedName == null) {
+            return;
         }
-        String[] options = {"Save", "Discard", "Cancel"};
-        int choice = JOptionPane.showOptionDialog(this,
-                "Save changes to \"" + loadedName + "\" before leaving this row?",
-                "Unsaved Variable Changes", JOptionPane.YES_NO_CANCEL_OPTION,
-                JOptionPane.QUESTION_MESSAGE, null, options, options[0]);
-        if (choice == JOptionPane.YES_OPTION && saveRow()) {
-            finishRowChange(loadedName, false);
-            return true;
+        if (editor.hasUnsavedEdits() || editor.hasFreshImport()) {
+            drafts.put(loadedName, editor.toDraft());
+            //tells the host there is something to save
+            if (listener != null) {
+                listener.changesMade();
+            }
+        } else {
+            drafts.remove(loadedName);
         }
-        return choice == JOptionPane.NO_OPTION;
     }
 
+    //Loads a row, with its unsaved edits if it has a draft. The loaded row's edits then live in the editor.
     private void loadRowForEditing(int row) {
         ExpressionEntry entry = expressionController.getExpression(row);
-        editor.discardUnsavedImport();
-        editor.load(entry);
+        VariableEditorPanel.Draft draft = drafts.remove(entry.name());
+        if (draft != null) {
+            editor.restore(entry, draft);
+        } else {
+            editor.load(entry);
+        }
         loadedName = entry.name();
         updateEditorEnabled();
+        updateModifiedRows();
+    }
+
+    //The host holds one unsaved Input definition at a time: names the row (other than `except`) that has it, if any.
+    private String unsavedInputExcept(String except) {
+        for (Map.Entry<String, VariableEditorPanel.Draft> d : drafts.entrySet()) {
+            if (d.getValue().freshImport() && !d.getKey().equals(except)) {
+                return d.getKey();
+            }
+        }
+        return null;
+    }
+
+    //A row's comment as edited but not saved (from the editor for the loaded row), or null if the row has no unsaved edits.
+    private String editedComment(int row) {
+        String name = expressionController.getExpression(row).name();
+        if (name.equals(loadedName)) {
+            return editor.hasUnsavedEdits() || editor.hasFreshImport() ? editor.getForm().comment() : null;
+        }
+        VariableEditorPanel.Draft draft = drafts.get(name);
+        return draft == null ? null : draft.form().comment();
+    }
+
+    //Marks the rows with unsaved edits in the table.
+    private void updateModifiedRows() {
+        Set<Integer> rows = new HashSet<>();
+        for (String name : drafts.keySet()) {
+            int row = indexOfName(name);
+            if (row >= 0) {
+                rows.add(row);
+            }
+        }
+        if (loadedName != null && (editor.hasUnsavedEdits() || editor.hasFreshImport()) && indexOfName(loadedName) >= 0) {
+            rows.add(indexOfName(loadedName));
+        }
+        variableView.setModifiedRows(rows);
+    }
+
+    /**
+     * @return {@code true} if any variable has edits that haven't been saved (see {@link #saveChanges()})
+     */
+    public boolean hasUnsavedChanges() {
+        return !drafts.isEmpty() || (loadedName != null && (editor.hasUnsavedEdits() || editor.hasFreshImport()));
+    }
+
+    /**
+     * Saves the edits made to every variable, top to bottom, so {@link #getExpressions()} includes them. A host
+     * should call this before reading the rows when its own OK/Apply is pressed.
+     *
+     * @return {@code true} if everything was saved; otherwise the first row that couldn't be is loaded in the
+     * editor with the reason on its Evaluation line, and it and the rows after it keep their unsaved edits
+     */
+    public boolean saveChanges() {
+        stashEditor();
+        String showName = loadedName;
+        List<String> pending = new ArrayList<>();
+        for (ExpressionEntry entry : expressionController.getExpressions()) {
+            if (drafts.containsKey(entry.name())) {
+                pending.add(entry.name());
+            }
+        }
+        drafts.keySet().retainAll(pending);
+        for (String name : pending) {
+            loadedName = name;
+            editor.restore(expressionController.getExpression(indexOfName(name)), drafts.remove(name));
+            boolean saved;
+            try {
+                saved = applyRowEdits();
+            } catch (Exception ex) {
+                editor.showProblem("Save failed: " + VariableEditorPanel.describe(ex));
+                saved = false;
+            }
+            if (!saved) {
+                //stay on this row so its problem shows
+                refreshVariableView(loadedName);
+                updateEditorEnabled();
+                updateModifiedRows();
+                return false;
+            }
+            if (name.equals(showName)) {
+                showName = loadedName;
+            }
+        }
+        int row = showName == null ? -1 : indexOfName(showName);
+        if (row >= 0) {
+            loadRowForEditing(row);
+        } else {
+            editor.clear();
+            loadedName = null;
+        }
+        refreshVariableView(loadedName);
+        updateEditorEnabled();
+        updateModifiedRows();
+        return true;
+    }
+
+    //Drops every unsaved edit, e.g. when the host loads a different set of rows.
+    private void discardAllEdits() {
+        editor.discardUnsavedImport();
+        if (listener != null && unsavedInputExcept(null) != null) {
+            listener.discardImport();
+        }
+        drafts.clear();
+        editor.clear();
+        loadedName = null;
     }
 
     private void insertIntoExpression(int row) {
@@ -356,12 +458,10 @@ public class ExpressionNodeExplorer extends JPanel{
     }
 
     private void clearPanel() {
-        editor.discardUnsavedImport();
         editor.clear();
-        commentTextArea.setText(STRING_EMPTY);
-        expresssionTextArea.setText(STRING_EMPTY);
         loadedName = null;
         updateEditorEnabled();
+        updateModifiedRows();
     }
 
     private void updateEditorEnabled() {
@@ -371,12 +471,6 @@ public class ExpressionNodeExplorer extends JPanel{
         } else if (rightPanel.isEnabled()) {
             disableEditorControls(rightPanel);
         }
-    }
-
-    private void showRowDetails(int row) {
-        ExpressionEntry e = expressionController.getExpression(row);
-        commentTextArea.setText(e.comment());
-        expresssionTextArea.setText(e.expression());
     }
 
     /**
@@ -389,9 +483,11 @@ public class ExpressionNodeExplorer extends JPanel{
     }
 
     /**
-     * Persists the variable database to disk. Safe to call directly, an embedding app can trigger a save on its own close/dispose path.
+     * Saves every variable's edits (see {@link #saveChanges()}), then persists the variable database to disk. Safe to call
+     * directly, an embedding app can trigger a save on its own close/dispose path.
      */
     public void save() {
+        saveChanges();
         try {
             expressionController.save();
         } catch (IOException ex) {
@@ -424,15 +520,10 @@ public class ExpressionNodeExplorer extends JPanel{
             addDialog.toFront();
             return;
         }
-        if (!confirmLeavingRow()) {
-            return;
-        }
-        if (loadedName != null && (editor.hasUnsavedEdits() || editor.hasFreshImport())) {
-            loadRowForEditing(indexOfName(loadedName));
-        }
-
+        //the loaded row keeps its unsaved edits while the dialog is open
         addEditor = new VariableEditorPanel(expressionController, () -> listener);
         addEditor.setTitle("Add Variable");
+        addEditor.setOtherUnsavedInput(() -> editor.hasFreshImport() && loadedName != null ? loadedName : unsavedInputExcept(loadedName));
         addEditor.setInfixSyntax(infixSyntax);
         updateEditorEnabled();
 
@@ -543,16 +634,7 @@ public class ExpressionNodeExplorer extends JPanel{
         return form.name();
     }
 
-    //"Save": writes the panel back to the row that is loaded, renaming it in place if the name changed.
-    private boolean saveRow() {
-        try {
-            return applyRowEdits();
-        } catch (Exception ex) {
-            editor.showProblem("Save failed: " + VariableEditorPanel.describe(ex));
-            return false;
-        }
-    }
-
+    //Writes the editor back to the row that is loaded, renaming it in place if the name changed.
     private boolean applyRowEdits() throws Exception {
         int row = loadedName == null ? -1 : indexOfName(loadedName);
         if (row < 0) {
@@ -631,6 +713,7 @@ public class ExpressionNodeExplorer extends JPanel{
 
     private void refreshVariableView(String selectedName) {
         variableView.setInvalidRows(expressionController.revalidateRows());
+        updateModifiedRows();
         if (selectedName == null) {
             variableView.refresh();
         } else {
@@ -664,6 +747,7 @@ public class ExpressionNodeExplorer extends JPanel{
     public void setExpressions(List<ExpressionEntry> db){
         //a new set of rows (e.g. the host switched to another state variable): nothing from before is loaded
         closeAddDialog(true);
+        discardAllEdits();
         expressionController.setExpressions(db);
         variableView.setData(expressionController.getExpressions());
         refreshVariableView();
